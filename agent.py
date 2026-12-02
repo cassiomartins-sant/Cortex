@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 from openai import AsyncOpenAI, RateLimitError
 
+import database as db
 from tools import TOOL_DEFINITIONS, executar_ferramenta
 
 Mode = Literal[
@@ -86,7 +87,8 @@ def _model() -> str:
 
 
 def system_prompt(mode: Mode = "normal") -> str:
-    return BASE_SYSTEM + MODE_EXTRA.get(mode, "")
+    relogio = db.contexto_data_hora()
+    return f"{BASE_SYSTEM}\n\n{relogio}" + MODE_EXTRA.get(mode, "")
 
 
 async def responder(
@@ -100,6 +102,7 @@ async def responder(
         *historico,
     ]
     for _ in range(max_tool_rounds):
+        messages[0] = {"role": "system", "content": system_prompt(mode)}
         response = None
         for attempt in range(3):
             try:

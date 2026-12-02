@@ -49,6 +49,17 @@ def _conn():
         conn.close()
 
 
+_DIAS_PT = (
+    "Segunda-feira",
+    "Terça-feira",
+    "Quarta-feira",
+    "Quinta-feira",
+    "Sexta-feira",
+    "Sábado",
+    "Domingo",
+)
+
+
 def _normalizar_data_hora(data_hora: str) -> str:
     """Aceita 'YYYY-MM-DD HH:MM' ou 'YYYY-MM-DD HH:MM:SS' → minuto exato."""
     raw = data_hora.strip()
@@ -59,6 +70,36 @@ def _normalizar_data_hora(data_hora: str) -> str:
         except ValueError:
             continue
     raise ValueError("data_hora inválida; use YYYY-MM-DD HH:MM")
+
+
+def parse_data_hora_local(data_hora: str) -> datetime:
+    """Interpreta data_hora no fuso configurado (minuto exato)."""
+    canon = _normalizar_data_hora(data_hora)
+    dt = datetime.strptime(canon, "%Y-%m-%d %H:%M")
+    return dt.replace(tzinfo=tz())
+
+
+def contexto_data_hora() -> str:
+    """Linha para o system prompt do LLM."""
+    agora = agora_local().replace(second=0, microsecond=0)
+    nome_tz = os.environ.get("TIMEZONE", "America/Sao_Paulo")
+    return (
+        f"Data e hora atual: {_DIAS_PT[agora.weekday()]}, "
+        f"{agora.strftime('%Y-%m-%d %H:%M')} ({nome_tz})"
+    )
+
+
+def validar_compromisso_futuro(data_hora: str) -> str:
+    """Retorna data_hora normalizada ou levanta ValueError com mensagem clara."""
+    canon = _normalizar_data_hora(data_hora)
+    quando = parse_data_hora_local(canon)
+    agora = agora_local().replace(second=0, microsecond=0)
+    if quando < agora:
+        raise ValueError(
+            f"data_hora no passado ({canon}). Agora é {contexto_data_hora()}. "
+            "Recalcule 'hoje'/'amanhã' e use YYYY-MM-DD HH:MM no futuro."
+        )
+    return canon
 
 
 def init_db() -> None:
@@ -237,7 +278,7 @@ def add_compromisso(titulo: str, data_hora: str, tipo: str) -> int:
     tipo = tipo.lower().strip()
     if tipo not in ("pacto", "evento"):
         raise ValueError("tipo deve ser 'pacto' ou 'evento'")
-    dh = _normalizar_data_hora(data_hora)
+    dh = validar_compromisso_futuro(data_hora)
     with _conn() as conn:
         cur = conn.execute(
             """
@@ -290,40 +331,66 @@ def marcar_avisado(compromisso_id: int) -> None:
         )
 
 
-def pactos_para_encontro() -> list[dict[str, Any]]:
-    """Pactos na hora ou atrasados, ainda não avisados."""
-    agora = agora_local().strftime("%Y-%m-%d %H:%M")
+def _expirar_pactos_fora_janela(janela_minutos: int) -> None:
+    """Marca avisado em pactos antigos (> janela após o horário) para não disparar depois."""
+    agora = agora_local().replace(second=0, microsecond=0)
+    with _conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, data_hora FROM compromissos
+            WHERE tipo = 'pacto' AND concluido = 0 AND avisado = 0
+            """
+        ).fetchall()
+        for row in rows:
+            marcado = parse_data_hora_local(row["data_hora"]) + timedelta(minutes=janela_minutos)
+            if marcado < agora:
+                conn.execute(
+                    "UPDATE compromissos SET avisado = 1 WHERE id = ?",
+                    (int(row["id"]),),
+                )
+
+
+def pactos_para_encontro(janela_minutos: int = 15) -> list[dict[str, Any]]:
+    """Pactos no horário: entre data_hora e data_hora + janela (fuso local)."""
+    _expirar_pactos_fora_janela(janela_minutos)
+    agora = agora_local().replace(second=0, microsecond=0)
     with _conn() as conn:
         rows = conn.execute(
             """
             SELECT id, titulo, data_hora, tipo, avisado, concluido
             FROM compromissos
-            WHERE tipo = 'pacto' AND concluido = 0 AND avisado = 0 AND data_hora <= ?
+            WHERE tipo = 'pacto' AND concluido = 0 AND avisado = 0
             ORDER BY data_hora ASC
-            """,
-            (agora,),
+            """
         ).fetchall()
-    return [dict(r) for r in rows]
+    elegiveis: list[dict[str, Any]] = []
+    for row in rows:
+        inicio = parse_data_hora_local(row["data_hora"])
+        fim = inicio + timedelta(minutes=janela_minutos)
+        if inicio <= agora <= fim:
+            elegiveis.append(dict(row))
+    return elegiveis
 
 
 def eventos_para_lembrete(minutos: int = 30) -> list[dict[str, Any]]:
-    """Eventos nos próximos N minutos, ainda não avisados."""
-    agora = agora_local()
+    """Eventos nos próximos N minutos, ainda não avisados (comparação com datetime local)."""
+    agora = agora_local().replace(second=0, microsecond=0)
     limite = agora + timedelta(minutes=minutos)
-    agora_s = agora.strftime("%Y-%m-%d %H:%M")
-    limite_s = limite.strftime("%Y-%m-%d %H:%M")
     with _conn() as conn:
         rows = conn.execute(
             """
             SELECT id, titulo, data_hora, tipo, avisado, concluido
             FROM compromissos
             WHERE tipo = 'evento' AND concluido = 0 AND avisado = 0
-              AND data_hora > ? AND data_hora <= ?
             ORDER BY data_hora ASC
-            """,
-            (agora_s, limite_s),
+            """
         ).fetchall()
-    return [dict(r) for r in rows]
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        quando = parse_data_hora_local(row["data_hora"])
+        if agora < quando <= limite:
+            out.append(dict(row))
+    return out
 
 
 def _prefixo_dia(dt: datetime) -> str:

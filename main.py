@@ -306,9 +306,12 @@ async def job_checkin_noturno(context: ContextTypes.DEFAULT_TYPE) -> None:
         await context.bot.send_message(chat_id=chat_id, text=msg)
 
 
+PACTO_JANELA_MIN = int(os.environ.get("PACTO_JANELA_MIN", "15"))
+
+
 async def job_verificar_compromissos(context: ContextTypes.DEFAULT_TYPE) -> None:
     chat_id = ALLOWED_USER_ID
-    for p in db.pactos_para_encontro():
+    for p in db.pactos_para_encontro(janela_minutos=PACTO_JANELA_MIN):
         ctx = (
             f"Pacto id={p['id']}, título={p['titulo']}, horário combinado={p['data_hora']}. "
             "Você acabou de chegar no horário."

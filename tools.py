@@ -215,11 +215,24 @@ def executar_ferramenta(nome: str, argumentos: dict[str, Any]) -> str:
         if nome == "listar_ideias_recentes":
             limit = int(argumentos.get("limit", 5))
             return json.dumps(db.listar_ideias_recentes(limit), ensure_ascii=False)
-        if nome == "firmar_pacto":
-            cid = db.firmar_pacto(argumentos["titulo"], argumentos["data_hora"])
-            return json.dumps({"ok": True, "compromisso_id": cid, "tipo": "pacto"}, ensure_ascii=False)
-        if nome == "agendar_evento":
-            cid = db.agendar_evento(argumentos["titulo"], argumentos["data_hora"])
+        if nome in ("firmar_pacto", "agendar_evento"):
+            titulo = argumentos["titulo"]
+            data_hora = argumentos["data_hora"]
+            try:
+                canon = db.validar_compromisso_futuro(data_hora)
+            except ValueError as exc:
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "erro": str(exc),
+                        "agora": db.contexto_data_hora(),
+                    },
+                    ensure_ascii=False,
+                )
+            if nome == "firmar_pacto":
+                cid = db.firmar_pacto(titulo, canon)
+                return json.dumps({"ok": True, "compromisso_id": cid, "tipo": "pacto"}, ensure_ascii=False)
+            cid = db.agendar_evento(titulo, canon)
             return json.dumps({"ok": True, "compromisso_id": cid, "tipo": "evento"}, ensure_ascii=False)
         if nome == "listar_compromissos_proximos":
             limit = int(argumentos.get("limit", 15))
