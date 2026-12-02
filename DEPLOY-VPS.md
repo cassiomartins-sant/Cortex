@@ -6,7 +6,7 @@ Como o SSH do seu provedor de internet é bloqueado, use o **terminal web** do p
 
 ```bash
 cd ~
-curl -fsSL -o deploy.sh https://raw.githubusercontent.com/cassiomartins-sant/Cortex/master/deploy.sh
+curl -fsSL -o deploy.sh https://raw.githubusercontent.com/cassiomartins-sant/Cortex/main/deploy.sh
 chmod +x deploy.sh
 ./deploy.sh --bootstrap
 nano ~/Cortex/.env   # token Telegram, seu user id, Gemini, TIMEZONE

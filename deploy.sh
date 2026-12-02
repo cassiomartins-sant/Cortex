@@ -9,7 +9,7 @@ set -euo pipefail
 
 APP_DIR="${APP_DIR:-$HOME/Cortex}"
 GITHUB_REPO="${GITHUB_REPO:-https://github.com/cassiomartins-sant/Cortex.git}"
-BRANCH="${BRANCH:-master}"
+BRANCH="${BRANCH:-main}"
 PYTHON="${PYTHON:-python3}"
 SERVICE_NAME="${SERVICE_NAME:-cortex-bot}"
 VENV_DIR="${APP_DIR}/.venv"
