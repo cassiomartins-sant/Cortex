@@ -124,6 +124,7 @@ def init_db() -> None:
             CREATE TABLE IF NOT EXISTS ideias (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 conteudo TEXT NOT NULL,
+                projeto TEXT NOT NULL DEFAULT 'Geral',
                 data TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS compromissos (
@@ -132,14 +133,45 @@ def init_db() -> None:
                 data_hora TEXT NOT NULL,
                 tipo TEXT NOT NULL CHECK (tipo IN ('pacto', 'evento')),
                 avisado INTEGER NOT NULL DEFAULT 0,
-                concluido INTEGER NOT NULL DEFAULT 0
+                concluido INTEGER NOT NULL DEFAULT 0,
+                instrucao_execucao TEXT
+            );
+            CREATE TABLE IF NOT EXISTS rotinas (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                titulo TEXT NOT NULL,
+                horario TEXT NOT NULL,
+                dias_semana TEXT NOT NULL,
+                antecedencia_min INTEGER NOT NULL DEFAULT 10,
+                ultimo_aviso_data TEXT
+            );
+            CREATE TABLE IF NOT EXISTS memoria_permanente (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                categoria TEXT NOT NULL,
+                fato TEXT NOT NULL,
+                criado_em TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS historico_chat (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat_id INTEGER NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                criado_em TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS meta (
+                chave TEXT PRIMARY KEY,
+                valor TEXT NOT NULL
             );
             """
         )
-        try:
-            conn.execute("ALTER TABLE tarefas ADD COLUMN concluida_em TEXT")
-        except sqlite3.OperationalError:
-            pass
+        for stmt in (
+            "ALTER TABLE tarefas ADD COLUMN concluida_em TEXT",
+            "ALTER TABLE ideias ADD COLUMN projeto TEXT NOT NULL DEFAULT 'Geral'",
+            "ALTER TABLE compromissos ADD COLUMN instrucao_execucao TEXT",
+        ):
+            try:
+                conn.execute(stmt)
+            except sqlite3.OperationalError:
+                pass
 
 
 # --- Tarefas ---
@@ -253,49 +285,76 @@ def listar_financas_recentes(limit: int = 10) -> list[dict[str, Any]]:
 # --- Ideias ---
 
 
-def add_ideia(conteudo: str) -> int:
+def add_ideia(conteudo: str, projeto: str = "Geral") -> int:
+    projeto = (projeto or "Geral").strip() or "Geral"
     with _conn() as conn:
         cur = conn.execute(
-            "INSERT INTO ideias (conteudo, data) VALUES (?, ?)",
-            (conteudo.strip(), _agora_str()),
+            "INSERT INTO ideias (conteudo, projeto, data) VALUES (?, ?, ?)",
+            (conteudo.strip(), projeto, _agora_str()),
         )
         return int(cur.lastrowid)
 
 
-def listar_ideias_recentes(limit: int = 10) -> list[dict[str, Any]]:
+def listar_ideias_recentes(limit: int = 10, projeto: str | None = None) -> list[dict[str, Any]]:
     with _conn() as conn:
-        rows = conn.execute(
-            "SELECT id, conteudo, data FROM ideias ORDER BY id DESC LIMIT ?",
-            (limit,),
-        ).fetchall()
+        if projeto:
+            rows = conn.execute(
+                """
+                SELECT id, conteudo, projeto, data FROM ideias
+                WHERE projeto = ?
+                ORDER BY id DESC LIMIT ?
+                """,
+                (projeto.strip(), limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT id, conteudo, projeto, data FROM ideias ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
     return [dict(r) for r in rows]
 
 
 # --- Compromissos ---
 
 
-def add_compromisso(titulo: str, data_hora: str, tipo: str) -> int:
+def add_compromisso(
+    titulo: str,
+    data_hora: str,
+    tipo: str,
+    instrucao_execucao: str | None = None,
+) -> int:
     tipo = tipo.lower().strip()
     if tipo not in ("pacto", "evento"):
         raise ValueError("tipo deve ser 'pacto' ou 'evento'")
     dh = validar_compromisso_futuro(data_hora)
+    instr = (instrucao_execucao or "").strip() or None
     with _conn() as conn:
         cur = conn.execute(
             """
-            INSERT INTO compromissos (titulo, data_hora, tipo, avisado, concluido)
-            VALUES (?, ?, ?, 0, 0)
+            INSERT INTO compromissos (
+                titulo, data_hora, tipo, avisado, concluido, instrucao_execucao
+            )
+            VALUES (?, ?, ?, 0, 0, ?)
             """,
-            (titulo.strip(), dh, tipo),
+            (titulo.strip(), dh, tipo, instr),
         )
         return int(cur.lastrowid)
 
 
-def firmar_pacto(titulo: str, data_hora: str) -> int:
-    return add_compromisso(titulo, data_hora, "pacto")
+def firmar_pacto(
+    titulo: str,
+    data_hora: str,
+    instrucao_execucao: str | None = None,
+) -> int:
+    return add_compromisso(titulo, data_hora, "pacto", instrucao_execucao)
 
 
-def agendar_evento(titulo: str, data_hora: str) -> int:
-    return add_compromisso(titulo, data_hora, "evento")
+def agendar_evento(
+    titulo: str,
+    data_hora: str,
+    instrucao_execucao: str | None = None,
+) -> int:
+    return add_compromisso(titulo, data_hora, "evento", instrucao_execucao)
 
 
 def listar_compromissos_proximos(limit: int = 20) -> list[dict[str, Any]]:
@@ -303,7 +362,7 @@ def listar_compromissos_proximos(limit: int = 20) -> list[dict[str, Any]]:
     with _conn() as conn:
         rows = conn.execute(
             """
-            SELECT id, titulo, data_hora, tipo, avisado, concluido
+            SELECT id, titulo, data_hora, tipo, avisado, concluido, instrucao_execucao
             FROM compromissos
             WHERE concluido = 0 AND data_hora >= ?
             ORDER BY data_hora ASC
@@ -357,7 +416,7 @@ def pactos_para_encontro(janela_minutos: int = 15) -> list[dict[str, Any]]:
     with _conn() as conn:
         rows = conn.execute(
             """
-            SELECT id, titulo, data_hora, tipo, avisado, concluido
+            SELECT id, titulo, data_hora, tipo, avisado, concluido, instrucao_execucao
             FROM compromissos
             WHERE tipo = 'pacto' AND concluido = 0 AND avisado = 0
             ORDER BY data_hora ASC
@@ -478,3 +537,185 @@ def resumo_do_dia() -> dict[str, Any]:
         "pactos_hoje_abertos": pactos_hoje_abertos,
         "agendado_amanha": amanha_agenda,
     }
+
+
+# --- Meta / atividade ---
+
+_META_ULTIMA_MSG = "ultima_mensagem_usuario"
+
+
+def registrar_mensagem_usuario() -> None:
+    set_meta(_META_ULTIMA_MSG, _agora_str())
+
+
+def usuario_ativo_recente(minutos: int = 15) -> bool:
+    raw = get_meta(_META_ULTIMA_MSG)
+    if not raw:
+        return False
+    try:
+        ts = datetime.strptime(raw[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=tz())
+    except ValueError:
+        return False
+    return agora_local() - ts < timedelta(minutes=minutos)
+
+
+def set_meta(chave: str, valor: str) -> None:
+    with _conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO meta (chave, valor) VALUES (?, ?)
+            ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor
+            """,
+            (chave, valor),
+        )
+
+
+def get_meta(chave: str) -> str | None:
+    with _conn() as conn:
+        row = conn.execute("SELECT valor FROM meta WHERE chave = ?", (chave,)).fetchone()
+    return str(row["valor"]) if row else None
+
+
+# --- Memória permanente ---
+
+
+def salvar_memoria(categoria: str, fato: str) -> int:
+    with _conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO memoria_permanente (categoria, fato, criado_em)
+            VALUES (?, ?, ?)
+            """,
+            (categoria.strip(), fato.strip(), _agora_str()),
+        )
+        return int(cur.lastrowid)
+
+
+def listar_memoria_permanente() -> list[dict[str, Any]]:
+    with _conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, categoria, fato FROM memoria_permanente
+            ORDER BY categoria ASC, id ASC
+            """
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def bloco_memoria_system() -> str:
+    itens = listar_memoria_permanente()
+    if not itens:
+        return "MEMÓRIA PERMANENTE: (vazio)"
+    linhas = [f"- [{i['categoria']}] {i['fato']}" for i in itens]
+    return "MEMÓRIA PERMANENTE (fatos fixos do usuário):\n" + "\n".join(linhas)
+
+
+# --- Histórico chat ---
+
+
+def salvar_mensagem_historico(chat_id: int, role: str, content: str) -> None:
+    with _conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO historico_chat (chat_id, role, content, criado_em)
+            VALUES (?, ?, ?, ?)
+            """,
+            (chat_id, role, content, _agora_str()),
+        )
+
+
+def carregar_historico(chat_id: int, limit: int = 40) -> list[dict[str, str]]:
+    with _conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT role, content FROM historico_chat
+            WHERE chat_id = ?
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (chat_id, limit),
+        ).fetchall()
+    rows = list(reversed(rows))
+    return [{"role": str(r["role"]), "content": str(r["content"])} for r in rows]
+
+
+def limpar_historico(chat_id: int) -> None:
+    with _conn() as conn:
+        conn.execute("DELETE FROM historico_chat WHERE chat_id = ?", (chat_id,))
+
+
+# --- Rotinas fixas ---
+
+_DIA_COD: dict[str, int] = {
+    "seg": 0,
+    "ter": 1,
+    "qua": 2,
+    "qui": 3,
+    "sex": 4,
+    "sab": 5,
+    "dom": 6,
+}
+
+
+def _parse_hora_hhmm(horario: str) -> tuple[int, int]:
+    h, m = horario.strip().split(":")
+    return int(h), int(m)
+
+
+def cadastrar_rotina(
+    titulo: str,
+    horario: str,
+    dias_semana: str,
+    antecedencia_min: int = 10,
+) -> int:
+    _parse_hora_hhmm(horario)
+    dias = dias_semana.lower().replace(" ", "")
+    with _conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO rotinas (titulo, horario, dias_semana, antecedencia_min, ultimo_aviso_data)
+            VALUES (?, ?, ?, ?, NULL)
+            """,
+            (titulo.strip(), horario.strip(), dias, int(antecedencia_min)),
+        )
+        return int(cur.lastrowid)
+
+
+def listar_rotinas() -> list[dict[str, Any]]:
+    with _conn() as conn:
+        rows = conn.execute(
+            "SELECT id, titulo, horario, dias_semana, antecedencia_min, ultimo_aviso_data FROM rotinas"
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def marcar_rotina_aviso(rotina_id: int, data: str) -> None:
+    with _conn() as conn:
+        conn.execute(
+            "UPDATE rotinas SET ultimo_aviso_data = ? WHERE id = ?",
+            (data, rotina_id),
+        )
+
+
+def rotinas_para_alerta() -> list[dict[str, Any]]:
+    agora = agora_local().replace(second=0, microsecond=0)
+    hoje = agora.strftime("%Y-%m-%d")
+    dow = agora.weekday()
+    with _conn() as conn:
+        rows = conn.execute(
+            "SELECT id, titulo, horario, dias_semana, antecedencia_min, ultimo_aviso_data FROM rotinas"
+        ).fetchall()
+    alertas: list[dict[str, Any]] = []
+    for row in rows:
+        dias = {d.strip() for d in str(row["dias_semana"]).split(",") if d.strip()}
+        if not any(_DIA_COD.get(d) == dow for d in dias):
+            continue
+        if row["ultimo_aviso_data"] == hoje:
+            continue
+        hh, mm = _parse_hora_hhmm(str(row["horario"]))
+        alvo = agora.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        inicio = alvo - timedelta(minutes=int(row["antecedencia_min"]))
+        fim = alvo + timedelta(minutes=2)
+        if inicio <= agora <= fim:
+            alertas.append(dict(row))
+    return alertas

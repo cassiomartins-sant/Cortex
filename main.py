@@ -46,7 +46,9 @@ logger = logging.getLogger("cortex")
 
 ALLOWED_USER_ID = int(os.environ.get("TELEGRAM_USER_ID", "0"))
 _HISTORY: dict[int, list[dict[str, str]]] = {}
-_MAX_HISTORY = 12
+_MAX_HISTORY = int(os.environ.get("CHAT_HISTORY_LIMIT", "40"))
+PACTO_JANELA_MIN = int(os.environ.get("PACTO_JANELA_MIN", "15"))
+PACTO_SILENCIO_MIN = int(os.environ.get("PACTO_SILENCIO_MIN", "15"))
 
 
 def _tz() -> ZoneInfo:
@@ -76,11 +78,20 @@ async def _deny(update: Update) -> None:
         await update.message.reply_text("Este bot é privado.")
 
 
+def _get_history(chat_id: int) -> list[dict[str, str]]:
+    if chat_id not in _HISTORY:
+        _HISTORY[chat_id] = db.carregar_historico(chat_id, _MAX_HISTORY)
+    return _HISTORY[chat_id]
+
+
 def _append_history(chat_id: int, role: str, content: str) -> None:
-    hist = _HISTORY.setdefault(chat_id, [])
+    hist = _get_history(chat_id)
     hist.append({"role": role, "content": content})
+    db.salvar_mensagem_historico(chat_id, role, content)
     if len(hist) > _MAX_HISTORY:
         _HISTORY[chat_id] = hist[-_MAX_HISTORY:]
+    if role == "user":
+        db.registrar_mensagem_usuario()
 
 
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -102,7 +113,9 @@ async def cmd_limpar(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if not _authorized(update):
         await _deny(update)
         return
-    _HISTORY.pop(update.effective_chat.id, None)
+    chat_id = update.effective_chat.id
+    _HISTORY.pop(chat_id, None)
+    db.limpar_historico(chat_id)
     await update.message.reply_text("Contexto limpo.")
 
 
@@ -183,7 +196,7 @@ async def _agent_reply(
     chat_id = update.effective_chat.id
     _append_history(chat_id, "user", user_text)
     try:
-        reply = await responder(_HISTORY[chat_id], mode=mode)  # type: ignore[arg-type]
+        reply = await responder(_get_history(chat_id), mode=mode)  # type: ignore[arg-type]
     except Exception as e:
         logger.exception("LLM error")
         msg = "Falha no modelo. Confere .env (LLM_*)."
@@ -245,7 +258,7 @@ def _transcribe_local(path: Path) -> str:
     from faster_whisper import WhisperModel
 
     if _whisper_model is None:
-        model_name = os.environ.get("WHISPER_MODEL", "base")
+        model_name = os.environ.get("WHISPER_MODEL", "tiny")
         _whisper_model = WhisperModel(model_name, device="cpu", compute_type="int8")
     segments, _ = _whisper_model.transcribe(str(path), language="pt")
     return " ".join(s.text.strip() for s in segments).strip()
@@ -279,7 +292,7 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         tmp_path = Path(tmp.name)
     try:
         await file.download_to_drive(str(tmp_path))
-        mode = os.environ.get("WHISPER_MODE", "api").lower()
+        mode = os.environ.get("WHISPER_MODE", "local").lower()
         if mode == "local":
             text = _transcribe_local(tmp_path)
         else:
@@ -306,18 +319,38 @@ async def job_checkin_noturno(context: ContextTypes.DEFAULT_TYPE) -> None:
         await context.bot.send_message(chat_id=chat_id, text=msg)
 
 
-PACTO_JANELA_MIN = int(os.environ.get("PACTO_JANELA_MIN", "15"))
-
-
 async def job_verificar_compromissos(context: ContextTypes.DEFAULT_TYPE) -> None:
     chat_id = ALLOWED_USER_ID
-    for p in db.pactos_para_encontro(janela_minutos=PACTO_JANELA_MIN):
-        ctx = (
-            f"Pacto id={p['id']}, título={p['titulo']}, horário combinado={p['data_hora']}. "
-            "Você acabou de chegar no horário."
-        )
+    hoje = db.agora_local().strftime("%Y-%m-%d")
+
+    for r in db.rotinas_para_alerta():
+        ctx = f"Rotina id={r['id']}: {r['titulo']} às {r['horario']}."
         try:
-            msg = await mensagem_proativa("pacto_encontro", ctx)
+            msg = await mensagem_proativa("rotina_alerta", ctx)
+            await context.bot.send_message(chat_id=chat_id, text=msg)
+            db.marcar_rotina_aviso(int(r["id"]), hoje)
+        except Exception:
+            logger.exception("rotina id=%s", r["id"])
+
+    for p in db.pactos_para_encontro(janela_minutos=PACTO_JANELA_MIN):
+        instr = (p.get("instrucao_execucao") or "").strip()
+        if not instr and db.usuario_ativo_recente(PACTO_SILENCIO_MIN):
+            db.marcar_avisado(int(p["id"]))
+            logger.info("pacto %s silenciado (usuário ativo)", p["id"])
+            continue
+        try:
+            if instr:
+                ctx = (
+                    f"Pacto id={p['id']}, título={p['titulo']}, horário={p['data_hora']}.\n"
+                    f"instrucao_execucao: {instr}"
+                )
+                msg = await mensagem_proativa("pacto_execucao", ctx)
+            else:
+                ctx = (
+                    f"Pacto id={p['id']}, título={p['titulo']}, horário combinado={p['data_hora']}. "
+                    "Você acabou de chegar no horário."
+                )
+                msg = await mensagem_proativa("pacto_encontro", ctx)
             await context.bot.send_message(chat_id=chat_id, text=msg)
             db.marcar_avisado(int(p["id"]))
         except Exception:

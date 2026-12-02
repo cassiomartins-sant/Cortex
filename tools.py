@@ -40,10 +40,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "listar_tarefas_pendentes",
-            "description": (
-                "Lista tarefas pendentes (uso interno). Nunca repasse a lista inteira ao usuário "
-                "sem ele pedir explicitamente — e mesmo assim prefira resumir."
-            ),
+            "description": "Lista tarefas pendentes no banco (consulta obrigatória antes de afirmar).",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -57,14 +54,14 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "salvar_financa",
-            "description": "Registra entrada ou saída financeira.",
+            "description": "Registra entrada ou saída. Exige valor numérico exato.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "descricao": {"type": "string"},
                     "valor": {"type": "number"},
                     "tipo": {"type": "string", "enum": ["entrada", "saida"]},
-                    "categoria": {"type": "string", "description": "Opcional, ex: alimentação."},
+                    "categoria": {"type": "string", "description": "Opcional."},
                 },
                 "required": ["descricao", "valor", "tipo"],
             },
@@ -74,11 +71,15 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "salvar_ideia",
-            "description": "Guarda uma ideia ou pensamento no estacionamento (tira da cabeça).",
+            "description": "Guarda ideia no backlog do projeto indicado.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "conteudo": {"type": "string", "description": "Texto da ideia."}
+                    "conteudo": {"type": "string"},
+                    "projeto": {
+                        "type": "string",
+                        "description": "Cortex, MaderArte, Marcenaria ou Geral.",
+                    },
                 },
                 "required": ["conteudo"],
             },
@@ -88,7 +89,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "listar_financas_recentes",
-            "description": "Últimos lançamentos financeiros.",
+            "description": "Consulta finanças no banco.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -102,11 +103,15 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "listar_ideias_recentes",
-            "description": "Últimas ideias guardadas.",
+            "description": "Consulta ideias; filtre por projeto quando relevante.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "limit": {"type": "integer", "description": "Máximo (padrão 5)."}
+                    "limit": {"type": "integer", "description": "Máximo (padrão 5)."},
+                    "projeto": {
+                        "type": "string",
+                        "description": "Opcional: Cortex, MaderArte, Marcenaria, Geral.",
+                    },
                 },
                 "required": [],
             },
@@ -116,15 +121,16 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "firmar_pacto",
-            "description": (
-                "Marca um encontro com hora entre usuário e Cortex (body doubling). "
-                "titulo = o que faremos juntos; data_hora = YYYY-MM-DD HH:MM (fuso do usuário)."
-            ),
+            "description": "Encontro com hora entre usuário e Cortex. data_hora = YYYY-MM-DD HH:MM local.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "titulo": {"type": "string"},
-                    "data_hora": {"type": "string", "description": "Formato YYYY-MM-DD HH:MM"},
+                    "data_hora": {"type": "string"},
+                    "instrucao_execucao": {
+                        "type": "string",
+                        "description": "Opcional: o que executar no horário (tools a usar).",
+                    },
                 },
                 "required": ["titulo", "data_hora"],
             },
@@ -134,12 +140,13 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "agendar_evento",
-            "description": "Compromisso externo (dentista, reunião, etc.).",
+            "description": "Compromisso externo com data_hora YYYY-MM-DD HH:MM.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "titulo": {"type": "string"},
-                    "data_hora": {"type": "string", "description": "YYYY-MM-DD HH:MM"},
+                    "data_hora": {"type": "string"},
+                    "instrucao_execucao": {"type": "string", "description": "Opcional."},
                 },
                 "required": ["titulo", "data_hora"],
             },
@@ -149,7 +156,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "listar_compromissos_proximos",
-            "description": "Pactos e eventos futuros a partir de agora.",
+            "description": "Consulta pactos e eventos futuros.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -166,9 +173,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "description": "Marca pacto ou evento como concluído.",
             "parameters": {
                 "type": "object",
-                "properties": {
-                    "compromisso_id": {"type": "integer"}
-                },
+                "properties": {"compromisso_id": {"type": "integer"}},
                 "required": ["compromisso_id"],
             },
         },
@@ -177,11 +182,48 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "resumo_do_dia",
-            "description": (
-                "Resumo estruturado: feito hoje (tarefas/pactos), finanças e ideias de hoje, "
-                "pendências e agenda de amanhã."
-            ),
+            "description": "Resumo estruturado do dia (consulta banco).",
             "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "cadastrar_rotina",
+            "description": "Rotina recorrente; dias_semana ex: seg,ter,qua,qui,sex.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "titulo": {"type": "string"},
+                    "horario": {"type": "string", "description": "HH:MM"},
+                    "dias_semana": {"type": "string"},
+                    "antecedencia_min": {"type": "integer", "description": "Padrão 10."},
+                },
+                "required": ["titulo", "horario", "dias_semana"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "listar_rotinas",
+            "description": "Lista rotinas cadastradas.",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "salvar_memoria",
+            "description": "Fato permanente (rotina marcenaria, filho, projetos ativos, etc.).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "categoria": {"type": "string"},
+                    "fato": {"type": "string"},
+                },
+                "required": ["categoria", "fato"],
+            },
         },
     },
 ]
@@ -199,25 +241,41 @@ def executar_ferramenta(nome: str, argumentos: dict[str, Any]) -> str:
             limit = int(argumentos.get("limit", 20))
             return json.dumps(db.listar_tarefas_pendentes(limit), ensure_ascii=False)
         if nome == "salvar_financa":
+            if argumentos.get("valor") is None:
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "erro": "valor numérico obrigatório — pergunte ao usuário antes de salvar.",
+                    },
+                    ensure_ascii=False,
+                )
             fid = db.add_financa(
                 argumentos["descricao"],
-                argumentos["valor"],
+                float(argumentos["valor"]),
                 argumentos["tipo"],
                 argumentos.get("categoria"),
             )
             return json.dumps({"ok": True, "financa_id": fid}, ensure_ascii=False)
         if nome == "salvar_ideia":
-            iid = db.add_ideia(argumentos["conteudo"])
+            iid = db.add_ideia(
+                argumentos["conteudo"],
+                argumentos.get("projeto", "Geral"),
+            )
             return json.dumps({"ok": True, "ideia_id": iid}, ensure_ascii=False)
         if nome == "listar_financas_recentes":
             limit = int(argumentos.get("limit", 5))
             return json.dumps(db.listar_financas_recentes(limit), ensure_ascii=False)
         if nome == "listar_ideias_recentes":
             limit = int(argumentos.get("limit", 5))
-            return json.dumps(db.listar_ideias_recentes(limit), ensure_ascii=False)
+            projeto = argumentos.get("projeto")
+            return json.dumps(
+                db.listar_ideias_recentes(limit, projeto),
+                ensure_ascii=False,
+            )
         if nome in ("firmar_pacto", "agendar_evento"):
             titulo = argumentos["titulo"]
             data_hora = argumentos["data_hora"]
+            instr = argumentos.get("instrucao_execucao")
             try:
                 canon = db.validar_compromisso_futuro(data_hora)
             except ValueError as exc:
@@ -230,9 +288,9 @@ def executar_ferramenta(nome: str, argumentos: dict[str, Any]) -> str:
                     ensure_ascii=False,
                 )
             if nome == "firmar_pacto":
-                cid = db.firmar_pacto(titulo, canon)
+                cid = db.firmar_pacto(titulo, canon, instr)
                 return json.dumps({"ok": True, "compromisso_id": cid, "tipo": "pacto"}, ensure_ascii=False)
-            cid = db.agendar_evento(titulo, canon)
+            cid = db.agendar_evento(titulo, canon, instr)
             return json.dumps({"ok": True, "compromisso_id": cid, "tipo": "evento"}, ensure_ascii=False)
         if nome == "listar_compromissos_proximos":
             limit = int(argumentos.get("limit", 15))
@@ -242,6 +300,19 @@ def executar_ferramenta(nome: str, argumentos: dict[str, Any]) -> str:
             return json.dumps({"ok": ok}, ensure_ascii=False)
         if nome == "resumo_do_dia":
             return json.dumps(db.resumo_do_dia(), ensure_ascii=False)
+        if nome == "cadastrar_rotina":
+            rid = db.cadastrar_rotina(
+                argumentos["titulo"],
+                argumentos["horario"],
+                argumentos["dias_semana"],
+                int(argumentos.get("antecedencia_min", 10)),
+            )
+            return json.dumps({"ok": True, "rotina_id": rid}, ensure_ascii=False)
+        if nome == "listar_rotinas":
+            return json.dumps(db.listar_rotinas(), ensure_ascii=False)
+        if nome == "salvar_memoria":
+            mid = db.salvar_memoria(argumentos["categoria"], argumentos["fato"])
+            return json.dumps({"ok": True, "memoria_id": mid}, ensure_ascii=False)
         return json.dumps({"ok": False, "erro": f"ferramenta desconhecida: {nome}"})
     except Exception as e:
         return json.dumps({"ok": False, "erro": str(e)}, ensure_ascii=False)
