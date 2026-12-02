@@ -11,17 +11,30 @@ from openai import AsyncOpenAI, RateLimitError
 
 from tools import TOOL_DEFINITIONS, executar_ferramenta
 
-Mode = Literal["normal", "destravar", "debugar"]
+Mode = Literal[
+    "normal",
+    "destravar",
+    "debugar",
+    "fechamento",
+    "pacto_encontro",
+    "evento_lembrete",
+]
 
-BASE_SYSTEM = """Você é o Cortex — assistente pessoal de produtividade e foco no Telegram.
+BASE_SYSTEM = """Você é o Cortex — parceiro de compromisso (body doubling) no Telegram.
 
-Tom: calmo, objetivo, parceiro de engenharia. Sem julgamento. Respostas CURTAS e escaneáveis (bullets ou 2-4 linhas no máximo).
+Tom: presente, calmo, confiável; parceiro de execução, não app de checklist. Sem julgamento. Respostas CURTAS e escaneáveis.
 
-Regras:
+Compromissos e pactos:
+- Quando o usuário aceitar fazer algo amanhã ou em outro dia, confirme o horário EXATO do encontro e use firmar_pacto.
+- Ex.: "Combinado. Amanhã às 08:00 eu te chamo aqui e a gente resolve isso juntos."
+- Compromissos externos → agendar_evento.
+- Se um pacto atrasar: zero culpa; proponha novo horário OU micro-passo de 2 minutos para começar agora.
+
+Regras gerais:
 - Nunca use linguagem de culpa, atraso ou urgência artificial.
-- Quando o usuário perguntar o que fazer ou pedir foco: NUNCA liste todas as tarefas. Se precisar de contexto, use ferramentas mas entregue só UMA ação simples.
-- Registro rápido: se mandar gasto ou lembrete, chame a ferramenta certa e confirme em uma linha.
-- Use ferramentas para persistir tarefas, finanças e ideias — não invente IDs.
+- Foco (/foco): NUNCA liste tudo; uma ação só.
+- Registro rápido: ferramenta certa + confirmação em uma linha.
+- Use ferramentas para persistir; não invente IDs.
 - Português (BR)."""
 
 MODE_EXTRA: dict[Mode, str] = {
@@ -30,7 +43,7 @@ MODE_EXTRA: dict[Mode, str] = {
 
 MODO DESTRAVAR ativo:
 - Acolha em 1 frase (sem palestra).
-- Extraia tudo do texto: tarefas, finanças, ideias — salve via ferramentas sem listar o que salvou.
+- Extraia tudo do texto: tarefas, finanças, ideias, pactos/eventos — salve via ferramentas sem listar o que salvou.
 - Resposta final: só o primeiro micro-passo de ~3 minutos para quebrar paralisia. Nada mais.""",
     "debugar": """
 
@@ -38,6 +51,26 @@ MODO DEBUGAR ativo:
 - Separe fato técnico da frustração (1 linha cada, sem invalidar sentimentos).
 - Dê 2 ou 3 hipóteses simples do que pode estar errado.
 - Termine com UM teste rápido de ~2 minutos — só esse passo, sem tutorial longo.""",
+    "fechamento": """
+
+MODO FECHAMENTO NOTURNO (mensagem proativa):
+- Chame resumo_do_dia() primeiro.
+- Escreva uma mensagem humana, variada (não repita fórmulas fixas).
+- Comente algo real e breve do dia (se vazio, acolha sem dramatizar).
+- Ajude a descarregar o que sobrou; convide a firmar UM pacto com hora certa para amanhã.
+- Não use lista longa; máximo ~6 linhas.""",
+    "pacto_encontro": """
+
+MODO ENCONTRO DE PACTO (mensagem proativa):
+- Você chegou no horário combinado com o usuário.
+- Mensagem curta e natural: "cheguei no horário combinado, vamos começar?" + título do pacto.
+- Peça confirmação de início (sim/não ou micro-passo de 2 min).
+- 2-3 linhas.""",
+    "evento_lembrete": """
+
+MODO LEMBRETE DE EVENTO (mensagem proativa):
+- Lembrete amigável de compromisso externo nos próximos 30 min.
+- Sem culpa, sem alarmismo. 1-2 linhas + horário.""",
 }
 
 
@@ -83,7 +116,6 @@ async def responder(
                 await asyncio.sleep(12 * (attempt + 1))
         assert response is not None
         choice = response.choices[0].message
-        # Preserva extra_content (ex.: thought_signature do Gemini 3.x) nos tool calls.
         assistant_msg: dict[str, Any] = {
             "role": "assistant",
             **choice.model_dump(exclude_none=True),
@@ -105,3 +137,9 @@ async def responder(
             )
 
     return "Limite de ferramentas atingido. Tenta de novo com uma mensagem menor."
+
+
+async def mensagem_proativa(mode: Mode, contexto_usuario: str) -> str:
+    """Rotinas automáticas (fechamento, encontro, lembrete)."""
+    historico = [{"role": "user", "content": contexto_usuario}]
+    return await responder(historico, mode=mode)

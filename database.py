@@ -1,12 +1,14 @@
-"""SQLite simples — tarefas, finanças, ideias."""
+"""SQLite simples — tarefas, finanças, ideias, compromissos."""
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 _DB_PATH: Path | None = None
 
@@ -24,6 +26,18 @@ def _path() -> Path:
     return _DB_PATH
 
 
+def tz() -> ZoneInfo:
+    return ZoneInfo(os.environ.get("TIMEZONE", "America/Sao_Paulo"))
+
+
+def agora_local() -> datetime:
+    return datetime.now(tz())
+
+
+def _agora_str() -> str:
+    return agora_local().strftime("%Y-%m-%d %H:%M:%S")
+
+
 @contextmanager
 def _conn():
     conn = sqlite3.connect(_path())
@@ -35,8 +49,16 @@ def _conn():
         conn.close()
 
 
-def _now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+def _normalizar_data_hora(data_hora: str) -> str:
+    """Aceita 'YYYY-MM-DD HH:MM' ou 'YYYY-MM-DD HH:MM:SS' → minuto exato."""
+    raw = data_hora.strip()
+    for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S"):
+        try:
+            dt = datetime.strptime(raw, fmt)
+            return dt.strftime("%Y-%m-%d %H:%M")
+        except ValueError:
+            continue
+    raise ValueError("data_hora inválida; use YYYY-MM-DD HH:MM")
 
 
 def init_db() -> None:
@@ -47,7 +69,8 @@ def init_db() -> None:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 descricao TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'pendente',
-                criada_em TEXT NOT NULL
+                criada_em TEXT NOT NULL,
+                concluida_em TEXT
             );
             CREATE TABLE IF NOT EXISTS financas (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -62,8 +85,20 @@ def init_db() -> None:
                 conteudo TEXT NOT NULL,
                 data TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS compromissos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                titulo TEXT NOT NULL,
+                data_hora TEXT NOT NULL,
+                tipo TEXT NOT NULL CHECK (tipo IN ('pacto', 'evento')),
+                avisado INTEGER NOT NULL DEFAULT 0,
+                concluido INTEGER NOT NULL DEFAULT 0
+            );
             """
         )
+        try:
+            conn.execute("ALTER TABLE tarefas ADD COLUMN concluida_em TEXT")
+        except sqlite3.OperationalError:
+            pass
 
 
 # --- Tarefas ---
@@ -73,7 +108,7 @@ def add_tarefa(descricao: str) -> int:
     with _conn() as conn:
         cur = conn.execute(
             "INSERT INTO tarefas (descricao, status, criada_em) VALUES (?, 'pendente', ?)",
-            (descricao.strip(), _now()),
+            (descricao.strip(), _agora_str()),
         )
         return int(cur.lastrowid)
 
@@ -95,15 +130,34 @@ def listar_tarefas_pendentes(limit: int = 50) -> list[dict[str, Any]]:
 def concluir_tarefa(tarefa_id: int) -> bool:
     with _conn() as conn:
         cur = conn.execute(
-            "UPDATE tarefas SET status = 'concluida' WHERE id = ? AND status = 'pendente'",
-            (tarefa_id,),
+            """
+            UPDATE tarefas SET status = 'concluida', concluida_em = ?
+            WHERE id = ? AND status = 'pendente'
+            """,
+            (_agora_str(), tarefa_id),
         )
         return cur.rowcount > 0
 
 
 def escolher_tarefa_foco() -> dict[str, Any] | None:
-    """Uma tarefa pendente — preferência por descrição mais curta (mais simples)."""
+    """Prioriza pacto de hoje; senão tarefa pendente mais simples."""
+    hoje = agora_local().strftime("%Y-%m-%d")
     with _conn() as conn:
+        pacto = conn.execute(
+            """
+            SELECT id, titulo AS descricao, data_hora, tipo, concluido
+            FROM compromissos
+            WHERE tipo = 'pacto' AND concluido = 0 AND data_hora LIKE ?
+            ORDER BY data_hora ASC
+            LIMIT 1
+            """,
+            (f"{hoje}%",),
+        ).fetchone()
+        if pacto:
+            row = dict(pacto)
+            row["origem"] = "pacto"
+            return row
+
         row = conn.execute(
             """
             SELECT id, descricao, status, criada_em FROM tarefas
@@ -112,7 +166,11 @@ def escolher_tarefa_foco() -> dict[str, Any] | None:
             LIMIT 1
             """
         ).fetchone()
-    return dict(row) if row else None
+    if row:
+        out = dict(row)
+        out["origem"] = "tarefa"
+        return out
+    return None
 
 
 # --- Finanças ---
@@ -133,7 +191,7 @@ def add_financa(
             INSERT INTO financas (descricao, valor, categoria, tipo, data)
             VALUES (?, ?, ?, ?, ?)
             """,
-            (descricao.strip(), float(valor), categoria, tipo, _now()),
+            (descricao.strip(), float(valor), categoria, tipo, _agora_str()),
         )
         return int(cur.lastrowid)
 
@@ -158,7 +216,7 @@ def add_ideia(conteudo: str) -> int:
     with _conn() as conn:
         cur = conn.execute(
             "INSERT INTO ideias (conteudo, data) VALUES (?, ?)",
-            (conteudo.strip(), _now()),
+            (conteudo.strip(), _agora_str()),
         )
         return int(cur.lastrowid)
 
@@ -170,3 +228,186 @@ def listar_ideias_recentes(limit: int = 10) -> list[dict[str, Any]]:
             (limit,),
         ).fetchall()
     return [dict(r) for r in rows]
+
+
+# --- Compromissos ---
+
+
+def add_compromisso(titulo: str, data_hora: str, tipo: str) -> int:
+    tipo = tipo.lower().strip()
+    if tipo not in ("pacto", "evento"):
+        raise ValueError("tipo deve ser 'pacto' ou 'evento'")
+    dh = _normalizar_data_hora(data_hora)
+    with _conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO compromissos (titulo, data_hora, tipo, avisado, concluido)
+            VALUES (?, ?, ?, 0, 0)
+            """,
+            (titulo.strip(), dh, tipo),
+        )
+        return int(cur.lastrowid)
+
+
+def firmar_pacto(titulo: str, data_hora: str) -> int:
+    return add_compromisso(titulo, data_hora, "pacto")
+
+
+def agendar_evento(titulo: str, data_hora: str) -> int:
+    return add_compromisso(titulo, data_hora, "evento")
+
+
+def listar_compromissos_proximos(limit: int = 20) -> list[dict[str, Any]]:
+    agora = agora_local().strftime("%Y-%m-%d %H:%M")
+    with _conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, titulo, data_hora, tipo, avisado, concluido
+            FROM compromissos
+            WHERE concluido = 0 AND data_hora >= ?
+            ORDER BY data_hora ASC
+            LIMIT ?
+            """,
+            (agora, limit),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def concluir_compromisso(compromisso_id: int) -> bool:
+    with _conn() as conn:
+        cur = conn.execute(
+            "UPDATE compromissos SET concluido = 1 WHERE id = ? AND concluido = 0",
+            (compromisso_id,),
+        )
+        return cur.rowcount > 0
+
+
+def marcar_avisado(compromisso_id: int) -> None:
+    with _conn() as conn:
+        conn.execute(
+            "UPDATE compromissos SET avisado = 1 WHERE id = ?",
+            (compromisso_id,),
+        )
+
+
+def pactos_para_encontro() -> list[dict[str, Any]]:
+    """Pactos na hora ou atrasados, ainda não avisados."""
+    agora = agora_local().strftime("%Y-%m-%d %H:%M")
+    with _conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, titulo, data_hora, tipo, avisado, concluido
+            FROM compromissos
+            WHERE tipo = 'pacto' AND concluido = 0 AND avisado = 0 AND data_hora <= ?
+            ORDER BY data_hora ASC
+            """,
+            (agora,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def eventos_para_lembrete(minutos: int = 30) -> list[dict[str, Any]]:
+    """Eventos nos próximos N minutos, ainda não avisados."""
+    agora = agora_local()
+    limite = agora + timedelta(minutes=minutos)
+    agora_s = agora.strftime("%Y-%m-%d %H:%M")
+    limite_s = limite.strftime("%Y-%m-%d %H:%M")
+    with _conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, titulo, data_hora, tipo, avisado, concluido
+            FROM compromissos
+            WHERE tipo = 'evento' AND concluido = 0 AND avisado = 0
+              AND data_hora > ? AND data_hora <= ?
+            ORDER BY data_hora ASC
+            """,
+            (agora_s, limite_s),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _prefixo_dia(dt: datetime) -> str:
+    return dt.strftime("%Y-%m-%d")
+
+
+def resumo_do_dia() -> dict[str, Any]:
+    hoje = agora_local()
+    amanha = hoje + timedelta(days=1)
+    p_hoje = _prefixo_dia(hoje) + "%"
+    p_amanha = _prefixo_dia(amanha) + "%"
+
+    with _conn() as conn:
+        tarefas_concluidas = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT id, descricao, concluida_em FROM tarefas
+                WHERE status = 'concluida' AND concluida_em LIKE ?
+                ORDER BY concluida_em DESC
+                """,
+                (p_hoje,),
+            ).fetchall()
+        ]
+        pactos_concluidos = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT id, titulo, data_hora FROM compromissos
+                WHERE tipo = 'pacto' AND concluido = 1 AND data_hora LIKE ?
+                """,
+                (p_hoje,),
+            ).fetchall()
+        ]
+        financas_hoje = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT id, descricao, valor, tipo, categoria FROM financas WHERE data LIKE ?",
+                (p_hoje,),
+            ).fetchall()
+        ]
+        ideias_hoje = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT id, conteudo FROM ideias WHERE data LIKE ?",
+                (p_hoje,),
+            ).fetchall()
+        ]
+        tarefas_pendentes = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT id, descricao FROM tarefas WHERE status = 'pendente' ORDER BY id ASC LIMIT 30"
+            ).fetchall()
+        ]
+        amanha_agenda = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT id, titulo, data_hora, tipo FROM compromissos
+                WHERE concluido = 0 AND data_hora LIKE ?
+                ORDER BY data_hora ASC
+                """,
+                (p_amanha,),
+            ).fetchall()
+        ]
+        pactos_hoje_abertos = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT id, titulo, data_hora FROM compromissos
+                WHERE tipo = 'pacto' AND concluido = 0 AND data_hora LIKE ?
+                """,
+                (p_hoje,),
+            ).fetchall()
+        ]
+
+    return {
+        "data_referencia": hoje.strftime("%Y-%m-%d %H:%M"),
+        "timezone": str(tz()),
+        "tarefas_concluidas_hoje": tarefas_concluidas,
+        "pactos_concluidos_hoje": pactos_concluidos,
+        "financas_hoje": financas_hoje,
+        "ideias_salvas_hoje": ideias_hoje,
+        "tarefas_pendentes": tarefas_pendentes,
+        "pactos_hoje_abertos": pactos_hoje_abertos,
+        "agendado_amanha": amanha_agenda,
+    }

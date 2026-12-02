@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# Deploy do Cortex na VPS (rode no terminal da Hostinger — não no seu PC).
+# Uso:
+#   chmod +x deploy.sh && ./deploy.sh
+# Primeira vez:
+#   APP_DIR=~/Cortex GITHUB_REPO=https://github.com/cassiomartins-sant/Cortex.git ./deploy.sh --bootstrap
+
+set -euo pipefail
+
+APP_DIR="${APP_DIR:-$HOME/Cortex}"
+GITHUB_REPO="${GITHUB_REPO:-https://github.com/cassiomartins-sant/Cortex.git}"
+BRANCH="${BRANCH:-master}"
+PYTHON="${PYTHON:-python3}"
+SERVICE_NAME="${SERVICE_NAME:-cortex-bot}"
+VENV_DIR="${APP_DIR}/.venv"
+
+log() { printf '[deploy] %s\n' "$*"; }
+
+bootstrap() {
+  if [[ -d "$APP_DIR/.git" ]]; then
+    log "Repositório já existe em $APP_DIR"
+  else
+    log "Clonando $GITHUB_REPO → $APP_DIR"
+    git clone --branch "$BRANCH" "$GITHUB_REPO" "$APP_DIR"
+  fi
+  cd "$APP_DIR"
+  if [[ ! -f .env ]]; then
+    log "Crie o .env a partir do exemplo:"
+    log "  cp .env.example .env && nano .env"
+    log "Preencha TELEGRAM_*, LLM_* e TIMEZONE/CHECKIN_HORARIO antes de iniciar o bot."
+    cp -n .env.example .env 2>/dev/null || true
+  fi
+}
+
+update_code() {
+  cd "$APP_DIR"
+  log "Atualizando código (git pull)…"
+  git fetch origin "$BRANCH"
+  git checkout "$BRANCH"
+  git pull --ff-only origin "$BRANCH"
+}
+
+install_deps() {
+  cd "$APP_DIR"
+  if [[ ! -d "$VENV_DIR" ]]; then
+    log "Criando venv em $VENV_DIR"
+    "$PYTHON" -m venv "$VENV_DIR"
+  fi
+  # shellcheck source=/dev/null
+  source "$VENV_DIR/bin/activate"
+  pip install -U pip wheel
+  pip install -r requirements.txt
+}
+
+install_systemd() {
+  cd "$APP_DIR"
+  UNIT="/etc/systemd/system/${SERVICE_NAME}.service"
+  if [[ $(id -u) -ne 0 ]]; then
+    log "Para instalar systemd, rode: sudo ./deploy.sh --install-service"
+    return 0
+  fi
+  cat >"$UNIT" <<EOF
+[Unit]
+Description=Cortex Telegram Bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=${SVC_USER:-$SUDO_USER}
+WorkingDirectory=${APP_DIR}
+EnvironmentFile=${APP_DIR}/.env
+ExecStart=${VENV_DIR}/bin/python main.py
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable "$SERVICE_NAME"
+  systemctl restart "$SERVICE_NAME"
+  log "Serviço $SERVICE_NAME ativo. Status: systemctl status $SERVICE_NAME"
+}
+
+start_foreground_hint() {
+  log "Sem systemd? Rode em screen/tmux:"
+  log "  cd $APP_DIR && source .venv/bin/activate && python main.py"
+}
+
+restart_service() {
+  if systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null; then
+    log "Reiniciando $SERVICE_NAME…"
+    sudo systemctl restart "$SERVICE_NAME"
+  else
+    log "Serviço $SERVICE_NAME não encontrado. Use --install-service ou rode manualmente."
+    start_foreground_hint
+  fi
+}
+
+main() {
+  case "${1:-}" in
+    --bootstrap)
+      bootstrap
+      install_deps
+      log "Bootstrap OK. Edite .env e depois: ./deploy.sh"
+      ;;
+    --install-service)
+      install_deps
+      SVC_USER="${SVC_USER:-$(whoami)}"
+      install_systemd
+      ;;
+    --help|-h)
+      sed -n '2,8p' "$0"
+      exit 0
+      ;;
+    *)
+      [[ -d "$APP_DIR" ]] || bootstrap
+      update_code
+      install_deps
+      restart_service
+      log "Deploy concluído."
+      ;;
+  esac
+}
+
+main "$@"

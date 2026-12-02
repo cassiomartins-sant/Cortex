@@ -1,4 +1,4 @@
-"""Bot Telegram — Cortex (produtividade e foco)."""
+"""Bot Telegram — Cortex (produtividade, foco e pactos)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,9 @@ import logging
 import os
 import sys
 import tempfile
+from datetime import time as dtime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 from openai import AsyncOpenAI
@@ -20,7 +22,7 @@ from telegram.ext import (
 )
 
 import database as db
-from agent import responder
+from agent import mensagem_proativa, responder
 
 _ROOT = Path(__file__).resolve().parent
 _ENV_FILE = _ROOT / ".env"
@@ -47,6 +49,21 @@ _HISTORY: dict[int, list[dict[str, str]]] = {}
 _MAX_HISTORY = 12
 
 
+def _tz() -> ZoneInfo:
+    return ZoneInfo(os.environ.get("TIMEZONE", "America/Sao_Paulo"))
+
+
+def _parse_hora_env(var: str, default: str) -> dtime:
+    raw = os.environ.get(var, default)
+    try:
+        h, m = raw.strip().split(":")
+        return dtime(hour=int(h), minute=int(m), tzinfo=_tz())
+    except ValueError:
+        logger.warning("%s inválido (%r), usando %s", var, raw, default)
+        h, m = default.split(":")
+        return dtime(hour=int(h), minute=int(m), tzinfo=_tz())
+
+
 def _authorized(update: Update) -> bool:
     user = update.effective_user
     if not user or ALLOWED_USER_ID == 0:
@@ -71,12 +88,13 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await _deny(update)
         return
     await update.message.reply_text(
-        "Cortex online.\n\n"
-        "/foco — uma tarefa só\n"
+        "Cortex online — parceiro de compromisso.\n\n"
+        "/foco — uma coisa só (pacto de hoje primeiro)\n"
+        "/fechamento — pacto noturno / descarregar o dia\n"
         "/destravar — bagunça → micro-passo\n"
         "/debugar — trava técnica\n"
-        "/limpar — zera o contexto da conversa\n\n"
-        "Texto ou áudio: registro rápido ou conversa."
+        "/limpar — zera contexto da conversa\n\n"
+        "Texto ou áudio: registros, pactos com hora, eventos."
     )
 
 
@@ -94,13 +112,46 @@ async def cmd_foco(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     t = db.escolher_tarefa_foco()
     if not t:
-        await update.message.reply_text("Nenhuma tarefa pendente. Manda algo pra registrar.")
+        await update.message.reply_text("Nada pendente. Quer firmar um pacto com hora?")
+        return
+    if t.get("origem") == "pacto":
+        await update.message.reply_text(
+            f"**Pacto de hoje ({t.get('data_hora', '')}):** {t['descricao']}\n"
+            f"(pacto {t['id']} — concluiu? diga \"pacto feito {t['id']}\")",
+            parse_mode="Markdown",
+        )
         return
     await update.message.reply_text(
         f"**Agora:** {t['descricao']}\n"
         f"(id {t['id']} — concluiu? diga \"feito {t['id']}\")",
         parse_mode="Markdown",
     )
+
+
+async def _rodar_fechamento(bot, chat_id: int) -> str | None:
+    texto_interno = (
+        "Check-in de fechamento do dia. Chame resumo_do_dia, comente o dia com leveza "
+        "e convide a firmar um pacto com hora para amanhã."
+    )
+    try:
+        return await mensagem_proativa("fechamento", texto_interno)
+    except Exception:
+        logger.exception("fechamento LLM falhou")
+        return None
+
+
+async def cmd_fechamento(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not _authorized(update):
+        await _deny(update)
+        return
+    await update.message.chat.send_action("typing")
+    msg = await _rodar_fechamento(context.bot, update.effective_chat.id)
+    if msg:
+        await update.message.reply_text(msg)
+    else:
+        await update.message.reply_text(
+            "Não consegui gerar o fechamento agora. Tenta de novo em instantes."
+        )
 
 
 async def cmd_destravar(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -162,8 +213,16 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     lower = text.lower()
+    parts = text.split()
+
+    if len(parts) >= 3 and parts[0].lower() == "pacto" and parts[1].lower() == "feito" and parts[2].isdigit():
+        if db.concluir_compromisso(int(parts[2])):
+            await update.message.reply_text(f"Pacto {parts[2]} concluído.")
+        else:
+            await update.message.reply_text("Pacto não encontrado ou já concluído.")
+        return
+
     if lower.startswith("feito "):
-        parts = text.split()
         if len(parts) >= 2 and parts[1].isdigit():
             if db.concluir_tarefa(int(parts[1])):
                 await update.message.reply_text(f"Tarefa {parts[1]} concluída.")
@@ -240,6 +299,60 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await _agent_reply(update, text, mode="normal")
 
 
+async def job_checkin_noturno(context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat_id = ALLOWED_USER_ID
+    msg = await _rodar_fechamento(context.bot, chat_id)
+    if msg:
+        await context.bot.send_message(chat_id=chat_id, text=msg)
+
+
+async def job_verificar_compromissos(context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat_id = ALLOWED_USER_ID
+    for p in db.pactos_para_encontro():
+        ctx = (
+            f"Pacto id={p['id']}, título={p['titulo']}, horário combinado={p['data_hora']}. "
+            "Você acabou de chegar no horário."
+        )
+        try:
+            msg = await mensagem_proativa("pacto_encontro", ctx)
+            await context.bot.send_message(chat_id=chat_id, text=msg)
+            db.marcar_avisado(int(p["id"]))
+        except Exception:
+            logger.exception("encontro pacto id=%s", p["id"])
+
+    for e in db.eventos_para_lembrete(30):
+        ctx = f"Evento id={e['id']}: {e['titulo']} às {e['data_hora']}."
+        try:
+            msg = await mensagem_proativa("evento_lembrete", ctx)
+            await context.bot.send_message(chat_id=chat_id, text=msg)
+            db.marcar_avisado(int(e["id"]))
+        except Exception:
+            logger.exception("lembrete evento id=%s", e["id"])
+
+
+async def post_init(application: Application) -> None:
+    jq = application.job_queue
+    if jq is None:
+        logger.error(
+            "JobQueue indisponível. Instale: pip install \"python-telegram-bot[job-queue]\""
+        )
+        return
+
+    hora = _parse_hora_env("CHECKIN_HORARIO", "20:30")
+    jq.run_daily(
+        job_checkin_noturno,
+        time=hora,
+        name="checkin_noturno",
+    )
+    jq.run_repeating(
+        job_verificar_compromissos,
+        interval=60,
+        first=15,
+        name="verificar_compromissos",
+    )
+    logger.info("Jobs: fechamento %s, verificador 60s (%s)", hora, _tz())
+
+
 def main() -> None:
     if not _ENV_FILE.is_file():
         _die(
@@ -259,9 +372,15 @@ def main() -> None:
     db.configure(db_path)
     db.init_db()
 
-    app = Application.builder().token(token).build()
+    app = (
+        Application.builder()
+        .token(token)
+        .post_init(post_init)
+        .build()
+    )
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("foco", cmd_foco))
+    app.add_handler(CommandHandler("fechamento", cmd_fechamento))
     app.add_handler(CommandHandler("destravar", cmd_destravar))
     app.add_handler(CommandHandler("debugar", cmd_debugar))
     app.add_handler(CommandHandler("limpar", cmd_limpar))

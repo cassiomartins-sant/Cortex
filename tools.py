@@ -112,6 +112,78 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "firmar_pacto",
+            "description": (
+                "Marca um encontro com hora entre usuário e Cortex (body doubling). "
+                "titulo = o que faremos juntos; data_hora = YYYY-MM-DD HH:MM (fuso do usuário)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "titulo": {"type": "string"},
+                    "data_hora": {"type": "string", "description": "Formato YYYY-MM-DD HH:MM"},
+                },
+                "required": ["titulo", "data_hora"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "agendar_evento",
+            "description": "Compromisso externo (dentista, reunião, etc.).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "titulo": {"type": "string"},
+                    "data_hora": {"type": "string", "description": "YYYY-MM-DD HH:MM"},
+                },
+                "required": ["titulo", "data_hora"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "listar_compromissos_proximos",
+            "description": "Pactos e eventos futuros a partir de agora.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "limit": {"type": "integer", "description": "Máximo (padrão 15)."}
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "concluir_compromisso",
+            "description": "Marca pacto ou evento como concluído.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "compromisso_id": {"type": "integer"}
+                },
+                "required": ["compromisso_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "resumo_do_dia",
+            "description": (
+                "Resumo estruturado: feito hoje (tarefas/pactos), finanças e ideias de hoje, "
+                "pendências e agenda de amanhã."
+            ),
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
 ]
 
 
@@ -143,6 +215,20 @@ def executar_ferramenta(nome: str, argumentos: dict[str, Any]) -> str:
         if nome == "listar_ideias_recentes":
             limit = int(argumentos.get("limit", 5))
             return json.dumps(db.listar_ideias_recentes(limit), ensure_ascii=False)
+        if nome == "firmar_pacto":
+            cid = db.firmar_pacto(argumentos["titulo"], argumentos["data_hora"])
+            return json.dumps({"ok": True, "compromisso_id": cid, "tipo": "pacto"}, ensure_ascii=False)
+        if nome == "agendar_evento":
+            cid = db.agendar_evento(argumentos["titulo"], argumentos["data_hora"])
+            return json.dumps({"ok": True, "compromisso_id": cid, "tipo": "evento"}, ensure_ascii=False)
+        if nome == "listar_compromissos_proximos":
+            limit = int(argumentos.get("limit", 15))
+            return json.dumps(db.listar_compromissos_proximos(limit), ensure_ascii=False)
+        if nome == "concluir_compromisso":
+            ok = db.concluir_compromisso(int(argumentos["compromisso_id"]))
+            return json.dumps({"ok": ok}, ensure_ascii=False)
+        if nome == "resumo_do_dia":
+            return json.dumps(db.resumo_do_dia(), ensure_ascii=False)
         return json.dumps({"ok": False, "erro": f"ferramenta desconhecida: {nome}"})
     except Exception as e:
         return json.dumps({"ok": False, "erro": str(e)}, ensure_ascii=False)
