@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import base64
 import logging
 import os
 import sys
 import tempfile
+from io import BytesIO
+from typing import Any
 from datetime import time as dtime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -45,7 +48,7 @@ logging.basicConfig(
 logger = logging.getLogger("cortex")
 
 ALLOWED_USER_ID = int(os.environ.get("TELEGRAM_USER_ID", "0"))
-_HISTORY: dict[int, list[dict[str, str]]] = {}
+_HISTORY: dict[int, list[dict[str, Any]]] = {}
 _MAX_HISTORY = int(os.environ.get("CHAT_HISTORY_LIMIT", "40"))
 PACTO_JANELA_MIN = int(os.environ.get("PACTO_JANELA_MIN", "15"))
 PACTO_SILENCIO_MIN = int(os.environ.get("PACTO_SILENCIO_MIN", "15"))
@@ -78,16 +81,25 @@ async def _deny(update: Update) -> None:
         await update.message.reply_text("Este bot é privado.")
 
 
-def _get_history(chat_id: int) -> list[dict[str, str]]:
+def _get_history(chat_id: int) -> list[dict[str, Any]]:
     if chat_id not in _HISTORY:
         _HISTORY[chat_id] = db.carregar_historico(chat_id, _MAX_HISTORY)
     return _HISTORY[chat_id]
 
 
-def _append_history(chat_id: int, role: str, content: str) -> None:
+def _historico_log_text(content: str | list[dict[str, Any]]) -> str:
+    if isinstance(content, str):
+        return content
+    for part in content:
+        if isinstance(part, dict) and part.get("type") == "text":
+            return str(part.get("text", "")) + " [foto]"
+    return "[foto]"
+
+
+def _append_history(chat_id: int, role: str, content: str | list[dict[str, Any]]) -> None:
     hist = _get_history(chat_id)
     hist.append({"role": role, "content": content})
-    db.salvar_mensagem_historico(chat_id, role, content)
+    db.salvar_mensagem_historico(chat_id, role, _historico_log_text(content))
     if len(hist) > _MAX_HISTORY:
         _HISTORY[chat_id] = hist[-_MAX_HISTORY:]
     if role == "user":
@@ -106,7 +118,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "/destravar — bagunça → micro-passo\n"
         "/debugar — trava técnica\n"
         "/limpar — zera contexto da conversa\n\n"
-        "Texto ou áudio: registros, pactos com hora, eventos."
+        "Texto, áudio ou foto: registros, NF, rascunhos e croquis."
     )
 
 
@@ -204,15 +216,26 @@ async def cmd_debugar(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     await _agent_reply(update, texto, mode="debugar")
 
 
-async def _agent_reply(
+async def _enviar_fotos_pendentes(update: Update, fotos: list[dict[str, Any]]) -> None:
+    for foto in fotos:
+        data = foto.get("data")
+        if not data:
+            continue
+        await update.message.reply_photo(
+            photo=BytesIO(data),
+            caption=foto.get("caption"),
+        )
+
+
+async def _agent_reply_content(
     update: Update,
-    user_text: str,
+    user_content: str | list[dict[str, Any]],
     mode: str = "normal",
 ) -> None:
     chat_id = update.effective_chat.id
-    _append_history(chat_id, "user", user_text)
+    _append_history(chat_id, "user", user_content)
     try:
-        reply = await responder(_get_history(chat_id), mode=mode)  # type: ignore[arg-type]
+        reply, fotos = await responder(_get_history(chat_id), mode=mode)  # type: ignore[arg-type]
     except Exception as e:
         logger.exception("LLM error")
         msg = "Falha no modelo. Confere .env (LLM_*)."
@@ -229,8 +252,17 @@ async def _agent_reply(
             msg = "Modelo não encontrado (404). Confere LLM_MODEL e LLM_BASE_URL no .env."
         await update.message.reply_text(msg)
         return
+    await _enviar_fotos_pendentes(update, fotos)
     _append_history(chat_id, "assistant", reply)
     await update.message.reply_text(reply)
+
+
+async def _agent_reply(
+    update: Update,
+    user_text: str,
+    mode: str = "normal",
+) -> None:
+    await _agent_reply_content(update, user_text, mode=mode)
 
 
 _CONFIRM_FRASES = frozenset(
@@ -330,6 +362,39 @@ async def _transcribe_api(path: Path) -> str:
             file=f,
         )
     return (tr.text or "").strip()
+
+
+_FOTO_LEGENDA_PADRAO = (
+    "Analise esta imagem no contexto das minhas tarefas, finanças ou projetos da marcenaria."
+)
+
+
+async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not _authorized(update):
+        await _deny(update)
+        return
+    if not update.message or not update.message.photo:
+        return
+
+    await update.message.chat.send_action("typing")
+    photo = update.message.photo[-1]
+    file = await context.bot.get_file(photo.file_id)
+    buf = BytesIO()
+    await file.download_to_memory(buf)
+    raw = buf.getvalue()
+    if not raw:
+        await update.message.reply_text("Não consegui baixar a foto.")
+        return
+
+    b64 = base64.standard_b64encode(raw).decode("ascii")
+    data_url = f"data:image/jpeg;base64,{b64}"
+    caption = (update.message.caption or "").strip() or _FOTO_LEGENDA_PADRAO
+    user_content: list[dict[str, Any]] = [
+        {"type": "text", "text": caption},
+        {"type": "image_url", "image_url": {"url": data_url}},
+    ]
+    mode = _modo_para_texto(caption.lower())
+    await _agent_reply_content(update, user_content, mode=mode)
 
 
 async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -476,6 +541,7 @@ def main() -> None:
     app.add_handler(CommandHandler("destravar", cmd_destravar))
     app.add_handler(CommandHandler("debugar", cmd_debugar))
     app.add_handler(CommandHandler("limpar", cmd_limpar))
+    app.add_handler(MessageHandler(filters.PHOTO, on_photo))
     app.add_handler(MessageHandler(filters.VOICE, on_voice))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
 

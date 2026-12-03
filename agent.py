@@ -10,7 +10,7 @@ from typing import Any, Literal
 from openai import AsyncOpenAI, RateLimitError
 
 import database as db
-from tools import TOOL_DEFINITIONS, executar_ferramenta
+from tools import TOOL_DEFINITIONS, consumir_fotos_pendentes, executar_ferramenta
 
 Mode = Literal[
     "normal",
@@ -57,6 +57,14 @@ BASE_SYSTEM = """Você é o Cortex — parceiro de compromisso e filtro de impul
 Tom: calmo, parceiro de engenharia. Respostas CURTAS.
 
 Compromissos: horário exato + firmar_pacto / agendar_evento. Ideias com projeto (Cortex, MaderArte, Marcenaria, Geral).
+
+VISÃO (fotos): notas fiscais, prints, rascunhos — extraia dados reais; use tools para salvar; sem inventar.
+
+MARCENARIA — rabisco → croqui (pedidos: "gerar croqui", "passar a limpo", "renderizar o esboço"):
+a) Extraia do desenho: tipo de móvel, portas/gavetas, nichos, proporções e textos na folha.
+b) Traduza a estrutura para inglês e chame gerar_croqui(descricao_tecnica_ingles).
+c) Salve especificação COMPLETA em português via salvar_ideia(projeto='Marcenaria', conteudo=...).
+d) Confirme em 1-2 linhas após as tools.
 
 Português (BR)."""
 
@@ -126,8 +134,9 @@ async def responder(
     historico: list[dict[str, Any]],
     mode: Mode = "normal",
     max_tool_rounds: int = 8,
-) -> str:
+) -> tuple[str, list[dict[str, Any]]]:
     client = _client()
+    fotos_entrega: list[dict[str, Any]] = []
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": system_prompt(mode)},
         *historico,
@@ -157,11 +166,13 @@ async def responder(
         messages.append(assistant_msg)
 
         if not choice.tool_calls:
-            return (choice.content or "").strip() or "Ok."
+            texto = (choice.content or "").strip() or "Ok."
+            return texto, fotos_entrega
 
         for tc in choice.tool_calls:
             args = json.loads(tc.function.arguments or "{}")
             result = executar_ferramenta(tc.function.name, args)
+            fotos_entrega.extend(consumir_fotos_pendentes())
             messages.append(
                 {
                     "role": "tool",
@@ -170,9 +181,13 @@ async def responder(
                 }
             )
 
-    return "Limite de ferramentas atingido. Tenta de novo com uma mensagem menor."
+    return (
+        "Limite de ferramentas atingido. Tenta de novo com uma mensagem menor.",
+        fotos_entrega,
+    )
 
 
 async def mensagem_proativa(mode: Mode, contexto_usuario: str) -> str:
     historico = [{"role": "user", "content": contexto_usuario}]
-    return await responder(historico, mode=mode)
+    texto, _ = await responder(historico, mode=mode)
+    return texto
