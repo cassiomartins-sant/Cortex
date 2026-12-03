@@ -41,6 +41,16 @@ DEPLOY_BRANCH=pessoal
 
 Detalhes das branches: [docs/BRANCHES.md](docs/BRANCHES.md).
 
+### Croqui (branch `pessoal`)
+
+Gere uma chave gratuita em [enter.pollinations.ai](https://enter.pollinations.ai/) e no `.env`:
+
+```bash
+POLLINATIONS_API_KEY=sua_chave
+```
+
+Depois `./deploy.sh` (com `DEPLOY_BRANCH=pessoal`).
+
 ## Um bot só
 
 Não rode o Cortex no PC **e** na VPS ao mesmo tempo — o Telegram aceita um polling por token.
