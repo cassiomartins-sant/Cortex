@@ -5,8 +5,8 @@ alwaysApply: true
 
 # Cortex — duas branches
 
-- **`main`**: só código e textos que servem **qualquer** usuário. Proibido em `agent.py`, `tools.py`, `main.py`, `database.py`: profissão, nomes de projetos pessoais, tools só suas (ex. `gerar_croqui`).
-- **`pessoal`**: **sempre** inclui tudo da `main` + extensões pessoais em commits **só nesta branch**.
+- **`main`**: Cortex **completo** — constituição, MODE_EXTRA, governança, integridade, prompts de comportamento, tools universais, visão/áudio. **Nunca** remover isso achando que é “pessoal”. **Só não commitar** referências muito específicas do maintainer: profissão marcenaria, MaderArte, projeto fixo Marcenaria, tool `gerar_croqui`, textos default que citam a vida dele.
+- **`pessoal`**: **tudo da `main`** + delta pessoal em commits **só nesta branch**.
 
 ## Ao implementar pedidos
 
