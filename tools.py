@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import time
@@ -42,16 +43,90 @@ def _pollinations_erro_mensagem(resp: httpx.Response) -> str:
     return f"HTTP {resp.status_code}"
 
 
+def _extrair_bytes_imagem_gemini(body: dict[str, Any]) -> bytes:
+    for cand in body.get("candidates") or []:
+        content = cand.get("content") or {}
+        for part in content.get("parts") or []:
+            inline = part.get("inlineData") or part.get("inline_data")
+            if not inline:
+                continue
+            raw = inline.get("data")
+            if not raw:
+                continue
+            data = base64.b64decode(raw)
+            if len(data) >= 1000:
+                return data
+    prompt_fb = body.get("promptFeedback") or body.get("prompt_feedback")
+    block = (prompt_fb or {}).get("blockReason") or (prompt_fb or {}).get("block_reason")
+    if block:
+        raise ValueError(f"Gemini bloqueou o prompt: {block}")
+    raise ValueError("Gemini não retornou imagem na resposta.")
+
+
+def _gemini_erro(resp: httpx.Response) -> str:
+    try:
+        err = resp.json().get("error") or {}
+        msg = err.get("message")
+        if msg:
+            return str(msg)
+    except json.JSONDecodeError:
+        pass
+    return f"HTTP {resp.status_code}"
+
+
+def _gerar_croqui_gemini(descricao_tecnica_ingles: str) -> bytes:
+    desc = descricao_tecnica_ingles.strip()
+    if not desc:
+        raise ValueError("descricao_tecnica_ingles vazia")
+    key = os.environ.get("LLM_API_KEY", "").strip()
+    if not key:
+        raise ValueError("LLM_API_KEY ausente — use a mesma chave do Gemini no .env.")
+    model = os.environ.get("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image").strip()
+    prompt = f"{_CROQUI_STYLE}, {desc}"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"responseModalities": ["IMAGE"]},
+    }
+    with httpx.Client(timeout=180.0) as client:
+        resp = client.post(url, params={"key": key}, json=payload)
+    if resp.status_code == 429:
+        raise ValueError(
+            "Cota do Gemini para imagens (429). Confere limites em "
+            "https://aistudio.google.com/ ou tenta de novo em alguns minutos."
+        )
+    if resp.status_code == 404:
+        raise ValueError(
+            f"Modelo de imagem '{model}' indisponível. Ajuste GEMINI_IMAGE_MODEL no .env."
+        )
+    if resp.status_code != 200:
+        raise ValueError(f"Gemini imagem: {_gemini_erro(resp)}")
+    return _extrair_bytes_imagem_gemini(resp.json())
+
+
+def _gerar_croqui_imagem(descricao_tecnica_ingles: str) -> bytes:
+    """Gemini (LLM_API_KEY) primeiro; Pollinations só se POLLINATIONS_API_KEY existir."""
+    try:
+        return _gerar_croqui_gemini(descricao_tecnica_ingles)
+    except Exception as gemini_exc:
+        pol = os.environ.get("POLLINATIONS_API_KEY", "").strip()
+        if not pol:
+            raise gemini_exc
+        try:
+            return _gerar_croqui_pollinations(descricao_tecnica_ingles)
+        except Exception as pol_exc:
+            raise ValueError(
+                f"Gemini: {gemini_exc} | Pollinations (fallback): {pol_exc}"
+            ) from pol_exc
+
+
 def _gerar_croqui_pollinations(descricao_tecnica_ingles: str) -> bytes:
     desc = descricao_tecnica_ingles.strip()
     if not desc:
         raise ValueError("descricao_tecnica_ingles vazia")
     key = os.environ.get("POLLINATIONS_API_KEY", "").strip()
     if not key:
-        raise ValueError(
-            "POLLINATIONS_API_KEY não está no .env. Chave gratuita: "
-            "https://enter.pollinations.ai/ — cole na VPS/local e reinicie o bot."
-        )
+        raise ValueError("POLLINATIONS_API_KEY ausente (fallback opcional).")
     prompt = f"{_CROQUI_STYLE}, {desc}"
     url = f"https://gen.pollinations.ai/image/{quote(prompt, safe='')}"
     params = {
@@ -356,7 +431,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "function": {
             "name": "gerar_croqui",
             "description": (
-                "Gera croqui técnico limpo (Pollinations) a partir de descrição em INGLÊS. "
+                "Gera croqui técnico limpo (Gemini imagem, mesma LLM_API_KEY) a partir de descrição em INGLÊS. "
                 "A imagem é enviada ao usuário no Telegram."
             ),
             "parameters": {
@@ -479,7 +554,7 @@ def executar_ferramenta(nome: str, argumentos: dict[str, Any]) -> str:
         if nome == "listar_rotinas":
             return json.dumps(db.listar_rotinas(), ensure_ascii=False)
         if nome == "gerar_croqui":
-            img = _gerar_croqui_pollinations(argumentos["descricao_tecnica_ingles"])
+            img = _gerar_croqui_imagem(argumentos["descricao_tecnica_ingles"])
             _FOTOS_PENDENTES.append(
                 {"data": img, "caption": "Croqui técnico — marcenaria"}
             )

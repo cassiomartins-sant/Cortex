@@ -43,13 +43,13 @@ Detalhes das branches: [docs/BRANCHES.md](docs/BRANCHES.md).
 
 ### Croqui (branch `pessoal`)
 
-Gere uma chave gratuita em [enter.pollinations.ai](https://enter.pollinations.ai/) e no `.env`:
+Usa a **mesma `LLM_API_KEY`** do Gemini. Opcional:
 
 ```bash
-POLLINATIONS_API_KEY=sua_chave
+GEMINI_IMAGE_MODEL=gemini-2.5-flash-image
 ```
 
-Depois `./deploy.sh` (com `DEPLOY_BRANCH=pessoal`).
+Modelo padrão: `gemini-2.5-flash-image`. Se der cota (429), veja limites no AI Studio. Pollinations só entra se você definir `POLLINATIONS_API_KEY` (opcional).
 
 ## Um bot só
 
