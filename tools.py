@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import time
 from typing import Any
 from urllib.parse import quote
 
@@ -24,22 +26,64 @@ def consumir_fotos_pendentes() -> list[dict[str, Any]]:
     return items
 
 
+def _pollinations_erro_mensagem(resp: httpx.Response) -> str:
+    try:
+        body = resp.json()
+        err = body.get("error") or {}
+        if isinstance(err, dict) and err.get("message"):
+            return str(err["message"])
+        if body.get("message"):
+            return str(body["message"])
+    except json.JSONDecodeError:
+        pass
+    texto = (resp.text or "").strip()
+    if texto and len(texto) < 400:
+        return texto
+    return f"HTTP {resp.status_code}"
+
+
 def _gerar_croqui_pollinations(descricao_tecnica_ingles: str) -> bytes:
     desc = descricao_tecnica_ingles.strip()
     if not desc:
         raise ValueError("descricao_tecnica_ingles vazia")
+    key = os.environ.get("POLLINATIONS_API_KEY", "").strip()
+    if not key:
+        raise ValueError(
+            "POLLINATIONS_API_KEY não está no .env. Chave gratuita: "
+            "https://enter.pollinations.ai/ — cole na VPS/local e reinicie o bot."
+        )
     prompt = f"{_CROQUI_STYLE}, {desc}"
-    url = (
-        f"https://image.pollinations.ai/prompt/{quote(prompt, safe='')}"
-        "?width=1024&height=1024&nologo=true"
-    )
-    with httpx.Client(timeout=90.0, follow_redirects=True) as client:
-        resp = client.get(url)
-        resp.raise_for_status()
-        data = resp.content
-    if len(data) < 1000:
-        raise ValueError("imagem retornada inválida ou vazia")
-    return data
+    url = f"https://gen.pollinations.ai/image/{quote(prompt, safe='')}"
+    params = {
+        "width": 1024,
+        "height": 1024,
+        "model": "black-forest-labs/flux.1-schnell",
+        "key": key,
+    }
+    last_err = "falha desconhecida"
+    with httpx.Client(timeout=120.0, follow_redirects=True) as client:
+        for attempt in range(3):
+            resp = client.get(url, params=params)
+            if resp.status_code == 200:
+                data = resp.content
+                ctype = (resp.headers.get("content-type") or "").lower()
+                if "image" in ctype and len(data) >= 1000:
+                    return data
+                last_err = "resposta não parece imagem"
+                break
+            last_err = _pollinations_erro_mensagem(resp)
+            if resp.status_code in (429, 503) and attempt < 2:
+                wait = int(resp.headers.get("retry-after", "20"))
+                time.sleep(min(max(wait, 10), 45))
+                continue
+            if resp.status_code == 401:
+                raise ValueError(
+                    f"Chave Pollinations inválida ou expirada: {last_err}"
+                )
+            if resp.status_code == 402:
+                raise ValueError(f"Limite/cota Pollinations: {last_err}")
+            break
+    raise ValueError(f"Pollinations não gerou imagem: {last_err}")
 
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [

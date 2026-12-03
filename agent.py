@@ -39,7 +39,8 @@ INTEGRIDADE DE DADOS (reforço da constituição):
 - NUNCA afirme que salvou algo sem tool com ok: true.
 - NUNCA liste dados de memória; use SQLite primeiro.
 - Consulta vazia → diga que não há registro.
-- Finanças só com valor numérico exato."""
+- Finanças só com valor numérico exato.
+- Tool com ok: false → cite o campo erro; não invente que serviço está “fora do ar” sem essa evidência."""
 
 GOVERNANCA_REGRAS = """
 GOVERNANÇA DE REGRAS APRENDIDAS:
