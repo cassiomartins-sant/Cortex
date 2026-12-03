@@ -118,7 +118,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "/destravar — bagunça → micro-passo\n"
         "/debugar — trava técnica\n"
         "/limpar — zera contexto da conversa\n\n"
-        "Texto, áudio ou foto: registros, NF, rascunhos e croquis."
+        "Texto, áudio ou foto: registros, lembretes e análise de imagens."
     )
 
 
@@ -365,7 +365,7 @@ async def _transcribe_api(path: Path) -> str:
 
 
 _FOTO_LEGENDA_PADRAO = (
-    "Analise esta imagem no contexto das minhas tarefas, finanças ou projetos da marcenaria."
+    "Analise esta imagem no contexto das minhas tarefas, finanças ou projetos."
 )
 
 

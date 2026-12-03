@@ -4,16 +4,8 @@ from __future__ import annotations
 
 import json
 from typing import Any
-from urllib.parse import quote
-
-import httpx
 
 import database as db
-
-_CROQUI_STYLE = (
-    "clean architectural woodworking sketch, isometric perspective line drawing "
-    "on white background, minimal shading, technical furniture concept"
-)
 
 _FOTOS_PENDENTES: list[dict[str, Any]] = []
 
@@ -23,23 +15,6 @@ def consumir_fotos_pendentes() -> list[dict[str, Any]]:
     _FOTOS_PENDENTES.clear()
     return items
 
-
-def _gerar_croqui_pollinations(descricao_tecnica_ingles: str) -> bytes:
-    desc = descricao_tecnica_ingles.strip()
-    if not desc:
-        raise ValueError("descricao_tecnica_ingles vazia")
-    prompt = f"{_CROQUI_STYLE}, {desc}"
-    url = (
-        f"https://image.pollinations.ai/prompt/{quote(prompt, safe='')}"
-        "?width=1024&height=1024&nologo=true"
-    )
-    with httpx.Client(timeout=90.0, follow_redirects=True) as client:
-        resp = client.get(url)
-        resp.raise_for_status()
-        data = resp.content
-    if len(data) < 1000:
-        raise ValueError("imagem retornada inválida ou vazia")
-    return data
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
@@ -113,7 +88,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "type": "object",
                 "properties": {
                     "conteudo": {"type": "string"},
-                    "projeto": {"type": "string", "description": "Cortex, MaderArte, Marcenaria, Geral."},
+                    "projeto": {
+                        "type": "string",
+                        "description": "Nome livre do projeto; padrão Geral se omitido.",
+                    },
                     "prioridade": {"type": "string", "enum": ["baixa", "media", "alta"]},
                     "dificuldade": {"type": "string", "enum": ["baixa", "media", "alta"]},
                     "tempo_estimado_min": {"type": "integer"},
@@ -147,7 +125,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "limit": {"type": "integer", "description": "Máximo (padrão 5)."},
                     "projeto": {
                         "type": "string",
-                        "description": "Opcional: Cortex, MaderArte, Marcenaria, Geral.",
+                        "description": "Opcional: filtrar por nome do projeto.",
                     },
                 },
                 "required": [],
@@ -306,28 +284,8 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
-            "name": "gerar_croqui",
-            "description": (
-                "Gera croqui técnico limpo (Pollinations) a partir de descrição em INGLÊS. "
-                "A imagem é enviada ao usuário no Telegram."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "descricao_tecnica_ingles": {
-                        "type": "string",
-                        "description": "Estrutura do móvel em inglês (portas, gavetas, nichos, proporções).",
-                    }
-                },
-                "required": ["descricao_tecnica_ingles"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
             "name": "salvar_memoria",
-            "description": "Fato permanente (rotina marcenaria, filho, projetos ativos, etc.).",
+            "description": "Fato permanente (rotinas, contexto pessoal, projetos ativos, etc.).",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -430,15 +388,6 @@ def executar_ferramenta(nome: str, argumentos: dict[str, Any]) -> str:
             return json.dumps({"ok": True, "rotina_id": rid}, ensure_ascii=False)
         if nome == "listar_rotinas":
             return json.dumps(db.listar_rotinas(), ensure_ascii=False)
-        if nome == "gerar_croqui":
-            img = _gerar_croqui_pollinations(argumentos["descricao_tecnica_ingles"])
-            _FOTOS_PENDENTES.append(
-                {"data": img, "caption": "Croqui técnico — marcenaria"}
-            )
-            return json.dumps(
-                {"ok": True, "mensagem": "Croqui gerado e enviado ao chat."},
-                ensure_ascii=False,
-            )
         if nome == "salvar_memoria":
             mid = db.salvar_memoria(argumentos["categoria"], argumentos["fato"])
             return json.dumps({"ok": True, "memoria_id": mid}, ensure_ascii=False)
