@@ -33,6 +33,14 @@ No terminal da VPS:
 cd ~/Cortex && ./deploy.sh
 ```
 
+O script usa a branch **`main`** por padrão. Para o bot com extensões pessoais, no `.env` da VPS:
+
+```bash
+DEPLOY_BRANCH=pessoal
+```
+
+Detalhes das branches: [docs/BRANCHES.md](docs/BRANCHES.md).
+
 ## Um bot só
 
 Não rode o Cortex no PC **e** na VPS ao mesmo tempo — o Telegram aceita um polling por token.
