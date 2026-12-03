@@ -12,7 +12,7 @@ Deploy na VPS: ver [DEPLOY-VPS.md](DEPLOY-VPS.md).
 
 ## Branches
 
-- **`main`** — código aberto, sem personalizações de perfil.
-- **`pessoal`** — `main` + ferramentas do uso pessoal do autor.
+- **`main`** — produto completo (comportamento + tools universais); sem referências ao perfil do autor.
+- **`pessoal`** — `main` + extensões específicas do autor (ex. marcenaria/croqui).
 
 Fluxo de desenvolvimento e sync entre branches: **[docs/BRANCHES.md](docs/BRANCHES.md)**.

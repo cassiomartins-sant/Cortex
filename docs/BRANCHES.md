@@ -4,18 +4,27 @@
 
 | Branch   | Conteúdo |
 |----------|----------|
-| **`main`** | Núcleo **genérico**: qualquer pessoa pode clonar, configurar `.env` e usar. Sem profissão, projetos ou fluxos pessoais no código. |
-| **`pessoal`** | **`main` + extensões do seu perfil** (ex.: marcenaria, `gerar_croqui`). Sempre deve **conter** tudo que está na `main`. |
+| **`main`** | Cortex **completo** para qualquer usuário: comportamento, constituição, modos, tools universais e visão de imagens. **Não** é uma versão “capada”. |
+| **`pessoal`** | **`main` + delta do seu perfil** (marcenaria, croquis, textos/default que citam sua rotina). Sempre contém **100%** do que está na `main`. |
 
-Regra de ouro: **nunca commitar na `main` algo que só faça sentido para você.** Personalização fica só na `pessoal`.
+Regra de ouro: **fora da `main` só o que é muito específico de você** (nomes de projetos/negócio, profissão, fluxos e tools que não servem um usuário genérico). **Não** remover da `main` instruções de treinamento/comportamento que aplicam a todos.
+
+## O que fica na `main` (manter — é “dados de treinamento” universal)
+
+Tudo que ensina **como o Cortex age**, para qualquer pessoa:
+
+- `CONSTITUICAO`, `INTEGRIDADE_DADOS`, `GOVERNANCA_REGRAS`, `REGRA_DATA_HOJE`, `BASE_SYSTEM`, `MODE_EXTRA` (captura silenciosa, tempo livre, destravar, debugar, fechamento, pactos, rotinas, etc.).
+- Tools de produtividade: pactos, rotinas, tarefas, finanças, ideias (projeto **livre**), memória, regras aprendidas, tempo livre, áudio, **visão** (ler foto e extrair dados com integridade).
+- Esquema SQLite, histórico de chat, blocos de memória/regras injetados no system prompt em runtime (`database.py`).
+
+Memórias e regras **do usuário** ficam no banco (`data/cortex.db`), não no Git — isso vale em ambas as branches.
 
 ## O que vai em cada branch
 
-### Só na `main` (ou em PRs para `main`)
+### Commits na `main`
 
-- Pactos, rotinas, tarefas, tempo livre, finanças, ideias com **projeto livre**, memória, regras, áudio, visão de imagens **genérica**.
-- Correções de bug, refactors, docs e deploy que servem a todos.
-- Novas tools **reutilizáveis** (sem prompt fixo “Marcenaria”, “MaderArte”, etc.).
+- Melhorias de comportamento, novos modos, constituição, tools **reutilizáveis**, bugs, docs, deploy.
+- Exemplos em schemas: neutros ou genéricos (“nome do projeto”), **sem** MaderArte, Marcenaria como padrão, nem sua profissão.
 
 ### Só na `pessoal` (commits exclusivos)
 
@@ -70,6 +79,6 @@ Não rode o mesmo token no PC e na VPS ao mesmo tempo.
 
 ## Checklist rápido antes de push
 
-- [ ] Mudança na `main`? Nenhuma string de projeto/profissão pessoal em `agent.py`, `tools.py`, `main.py`, `database.py`.
+- [ ] Mudança na `main`? Mantém constituição/modos/prompts universais; **só** evita o que é do seu perfil (marcenaria, nomes de projetos seus, tool `gerar_croqui`, legenda `/start` pessoal).
 - [ ] Mudança só pessoal? Commit só na `pessoal`.
 - [ ] Atualizou a `main`? Rode sync e push da `pessoal`.
