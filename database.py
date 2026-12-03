@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -111,7 +112,10 @@ def init_db() -> None:
                 descricao TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'pendente',
                 criada_em TEXT NOT NULL,
-                concluida_em TEXT
+                concluida_em TEXT,
+                prioridade TEXT NOT NULL DEFAULT 'media',
+                dificuldade TEXT NOT NULL DEFAULT 'media',
+                tempo_estimado_min INTEGER
             );
             CREATE TABLE IF NOT EXISTS financas (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -125,7 +129,10 @@ def init_db() -> None:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 conteudo TEXT NOT NULL,
                 projeto TEXT NOT NULL DEFAULT 'Geral',
-                data TEXT NOT NULL
+                data TEXT NOT NULL,
+                prioridade TEXT NOT NULL DEFAULT 'media',
+                dificuldade TEXT NOT NULL DEFAULT 'media',
+                tempo_estimado_min INTEGER
             );
             CREATE TABLE IF NOT EXISTS compromissos (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -161,12 +168,24 @@ def init_db() -> None:
                 chave TEXT PRIMARY KEY,
                 valor TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS regras_comportamento (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                regra TEXT NOT NULL,
+                ativa INTEGER NOT NULL DEFAULT 1,
+                criada_em TEXT NOT NULL
+            );
             """
         )
         for stmt in (
             "ALTER TABLE tarefas ADD COLUMN concluida_em TEXT",
             "ALTER TABLE ideias ADD COLUMN projeto TEXT NOT NULL DEFAULT 'Geral'",
             "ALTER TABLE compromissos ADD COLUMN instrucao_execucao TEXT",
+            "ALTER TABLE tarefas ADD COLUMN prioridade TEXT NOT NULL DEFAULT 'media'",
+            "ALTER TABLE tarefas ADD COLUMN dificuldade TEXT NOT NULL DEFAULT 'media'",
+            "ALTER TABLE tarefas ADD COLUMN tempo_estimado_min INTEGER",
+            "ALTER TABLE ideias ADD COLUMN prioridade TEXT NOT NULL DEFAULT 'media'",
+            "ALTER TABLE ideias ADD COLUMN dificuldade TEXT NOT NULL DEFAULT 'media'",
+            "ALTER TABLE ideias ADD COLUMN tempo_estimado_min INTEGER",
         ):
             try:
                 conn.execute(stmt)
@@ -177,11 +196,30 @@ def init_db() -> None:
 # --- Tarefas ---
 
 
-def add_tarefa(descricao: str) -> int:
+def _norm_nivel(val: str | None, campo: str) -> str:
+    v = (val or "media").lower().strip()
+    if v not in ("baixa", "media", "alta"):
+        raise ValueError(f"{campo} deve ser baixa, media ou alta")
+    return v
+
+
+def add_tarefa(
+    descricao: str,
+    prioridade: str = "media",
+    dificuldade: str = "media",
+    tempo_estimado_min: int | None = None,
+) -> int:
+    pri = _norm_nivel(prioridade, "prioridade")
+    dif = _norm_nivel(dificuldade, "dificuldade")
     with _conn() as conn:
         cur = conn.execute(
-            "INSERT INTO tarefas (descricao, status, criada_em) VALUES (?, 'pendente', ?)",
-            (descricao.strip(), _agora_str()),
+            """
+            INSERT INTO tarefas (
+                descricao, status, criada_em, prioridade, dificuldade, tempo_estimado_min
+            )
+            VALUES (?, 'pendente', ?, ?, ?, ?)
+            """,
+            (descricao.strip(), _agora_str(), pri, dif, tempo_estimado_min),
         )
         return int(cur.lastrowid)
 
@@ -190,7 +228,8 @@ def listar_tarefas_pendentes(limit: int = 50) -> list[dict[str, Any]]:
     with _conn() as conn:
         rows = conn.execute(
             """
-            SELECT id, descricao, status, criada_em FROM tarefas
+            SELECT id, descricao, status, criada_em, prioridade, dificuldade, tempo_estimado_min
+            FROM tarefas
             WHERE status = 'pendente'
             ORDER BY id ASC
             LIMIT ?
@@ -285,12 +324,23 @@ def listar_financas_recentes(limit: int = 10) -> list[dict[str, Any]]:
 # --- Ideias ---
 
 
-def add_ideia(conteudo: str, projeto: str = "Geral") -> int:
+def add_ideia(
+    conteudo: str,
+    projeto: str = "Geral",
+    prioridade: str = "media",
+    dificuldade: str = "media",
+    tempo_estimado_min: int | None = None,
+) -> int:
     projeto = (projeto or "Geral").strip() or "Geral"
+    pri = _norm_nivel(prioridade, "prioridade")
+    dif = _norm_nivel(dificuldade, "dificuldade")
     with _conn() as conn:
         cur = conn.execute(
-            "INSERT INTO ideias (conteudo, projeto, data) VALUES (?, ?, ?)",
-            (conteudo.strip(), projeto, _agora_str()),
+            """
+            INSERT INTO ideias (conteudo, projeto, data, prioridade, dificuldade, tempo_estimado_min)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (conteudo.strip(), projeto, _agora_str(), pri, dif, tempo_estimado_min),
         )
         return int(cur.lastrowid)
 
@@ -300,7 +350,8 @@ def listar_ideias_recentes(limit: int = 10, projeto: str | None = None) -> list[
         if projeto:
             rows = conn.execute(
                 """
-                SELECT id, conteudo, projeto, data FROM ideias
+                SELECT id, conteudo, projeto, data, prioridade, dificuldade, tempo_estimado_min
+                FROM ideias
                 WHERE projeto = ?
                 ORDER BY id DESC LIMIT ?
                 """,
@@ -308,7 +359,10 @@ def listar_ideias_recentes(limit: int = 10, projeto: str | None = None) -> list[
             ).fetchall()
         else:
             rows = conn.execute(
-                "SELECT id, conteudo, projeto, data FROM ideias ORDER BY id DESC LIMIT ?",
+                """
+                SELECT id, conteudo, projeto, data, prioridade, dificuldade, tempo_estimado_min
+                FROM ideias ORDER BY id DESC LIMIT ?
+                """,
                 (limit,),
             ).fetchall()
     return [dict(r) for r in rows]
@@ -574,6 +628,155 @@ def get_meta(chave: str) -> str | None:
     with _conn() as conn:
         row = conn.execute("SELECT valor FROM meta WHERE chave = ?", (chave,)).fetchone()
     return str(row["valor"]) if row else None
+
+
+# --- Confirmação de regras aprendidas ---
+
+_META_REGRA_CONFIRM = "regra_confirm_ok"
+_META_REGRA_PEND_ACAO = "regra_pendente_acao"
+_META_REGRA_PEND_TXT = "regra_pendente_texto"
+_META_REGRA_PEND_ID = "regra_pendente_id"
+
+
+def registrar_pendente_regra(acao: str, texto: str, regra_id: int | None = None) -> None:
+    set_meta(_META_REGRA_PEND_ACAO, acao)
+    set_meta(_META_REGRA_PEND_TXT, texto)
+    if regra_id is not None:
+        set_meta(_META_REGRA_PEND_ID, str(regra_id))
+    else:
+        delete_meta(_META_REGRA_PEND_ID)
+
+
+def liberar_confirmacao_regra() -> None:
+    set_meta(_META_REGRA_CONFIRM, "1")
+
+
+def regra_confirmacao_liberada() -> bool:
+    return get_meta(_META_REGRA_CONFIRM) == "1"
+
+
+def consumir_confirmacao_regra() -> None:
+    with _conn() as conn:
+        conn.execute("DELETE FROM meta WHERE chave = ?", (_META_REGRA_CONFIRM,))
+
+
+def delete_meta(chave: str) -> None:
+    with _conn() as conn:
+        conn.execute("DELETE FROM meta WHERE chave = ?", (chave,))
+
+
+def limpar_pendente_regra() -> None:
+    for k in (_META_REGRA_PEND_ACAO, _META_REGRA_PEND_TXT, _META_REGRA_PEND_ID):
+        delete_meta(k)
+
+
+def pendente_regra() -> dict[str, Any] | None:
+    acao = get_meta(_META_REGRA_PEND_ACAO)
+    if not acao:
+        return None
+    out: dict[str, Any] = {"acao": acao, "texto": get_meta(_META_REGRA_PEND_TXT) or ""}
+    rid = get_meta(_META_REGRA_PEND_ID)
+    if rid:
+        out["regra_id"] = int(rid)
+    return out
+
+
+# --- Regras aprendidas ---
+
+
+def obter_regra(regra_id: int) -> dict[str, Any] | None:
+    with _conn() as conn:
+        row = conn.execute(
+            "SELECT id, regra, ativa, criada_em FROM regras_comportamento WHERE id = ?",
+            (regra_id,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def listar_regras(apenas_ativas: bool = True) -> list[dict[str, Any]]:
+    with _conn() as conn:
+        if apenas_ativas:
+            rows = conn.execute(
+                """
+                SELECT id, regra, ativa, criada_em FROM regras_comportamento
+                WHERE ativa = 1 ORDER BY id ASC
+                """
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT id, regra, ativa, criada_em FROM regras_comportamento ORDER BY id ASC"
+            ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def adicionar_regra(regra: str) -> int:
+    texto = regra.strip()
+    if not texto:
+        raise ValueError("regra vazia")
+    with _conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO regras_comportamento (regra, ativa, criada_em)
+            VALUES (?, 1, ?)
+            """,
+            (texto, _agora_str()),
+        )
+        return int(cur.lastrowid)
+
+
+def desativar_regra(regra_id: int) -> bool:
+    with _conn() as conn:
+        cur = conn.execute(
+            "UPDATE regras_comportamento SET ativa = 0 WHERE id = ? AND ativa = 1",
+            (regra_id,),
+        )
+        return cur.rowcount > 0
+
+
+def bloco_regras_operacionais() -> str:
+    regras = listar_regras(apenas_ativas=True)
+    if not regras:
+        return "REGRAS OPERACIONAIS APROVADAS PELO USUÁRIO: (nenhuma ainda)"
+    linhas = [f"{r['id']}. {r['regra']}" for r in regras]
+    return "REGRAS OPERACIONAIS APROVADAS PELO USUÁRIO:\n" + "\n".join(linhas)
+
+
+def _fim_expediente_local() -> datetime:
+    """Lê memoria_permanente ou padrão 18:00."""
+    hora, minuto = 18, 0
+    for item in listar_memoria_permanente():
+        blob = f"{item['categoria']} {item['fato']}".lower()
+        if "expediente" in blob or "fim do trabalho" in blob:
+            m = re.search(r"(\d{1,2}):(\d{2})", item["fato"])
+            if m:
+                hora, minuto = int(m.group(1)), int(m.group(2))
+                break
+    agora = agora_local()
+    return agora.replace(hour=hora, minute=minuto, second=0, microsecond=0)
+
+
+def analisar_tempo_livre() -> dict[str, Any]:
+    agora = agora_local().replace(second=0, microsecond=0)
+    hoje = agora.strftime("%Y-%m-%d")
+    fim_exp = _fim_expediente_local()
+    minutos_ate_fim = max(0, int((fim_exp - agora).total_seconds() // 60)) if fim_exp > agora else 0
+
+    compromissos = listar_compromissos_proximos(30)
+    compromissos_hoje = [
+        c for c in compromissos if str(c.get("data_hora", "")).startswith(hoje)
+    ]
+    tarefas = listar_tarefas_pendentes(50)
+    ideias = listar_ideias_recentes(30)
+
+    return {
+        "agora": contexto_data_hora(),
+        "fim_expediente": fim_exp.strftime("%H:%M"),
+        "minutos_ate_fim_expediente": minutos_ate_fim,
+        "compromissos_restantes_hoje": compromissos_hoje,
+        "tarefas_pendentes": tarefas,
+        "ideias_recentes": ideias,
+        "janela_minutos_estimada": minutos_ate_fim,
+    }
 
 
 # --- Memória permanente ---

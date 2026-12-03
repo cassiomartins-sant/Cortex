@@ -102,11 +102,27 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "Cortex online — parceiro de compromisso.\n\n"
         "/foco — uma coisa só (pacto de hoje primeiro)\n"
         "/fechamento — pacto noturno / descarregar o dia\n"
+        "/regras — regras aprendidas (sem IA)\n"
         "/destravar — bagunça → micro-passo\n"
         "/debugar — trava técnica\n"
         "/limpar — zera contexto da conversa\n\n"
         "Texto ou áudio: registros, pactos com hora, eventos."
     )
+
+
+async def cmd_regras(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not _authorized(update):
+        await _deny(update)
+        return
+    regras = db.listar_regras(apenas_ativas=False)
+    if not regras:
+        await update.message.reply_text("Nenhuma regra aprendida no banco.")
+        return
+    linhas = []
+    for r in regras:
+        status = "ativa" if int(r["ativa"]) else "inativa"
+        linhas.append(f"{r['id']} [{status}] {r['regra']}")
+    await update.message.reply_text("Regras:\n" + "\n".join(linhas[:40]))
 
 
 async def cmd_limpar(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -217,6 +233,41 @@ async def _agent_reply(
     await update.message.reply_text(reply)
 
 
+_CONFIRM_FRASES = frozenset(
+    {"sim", "confirmo", "pode salvar", "ok salva", "ok, salva", "sim pode", "confirmado"}
+)
+_TEMPO_LIVRE_MARKERS = (
+    "como está o planejamento",
+    "planejamento para o dia",
+    "tenho um tempo livre",
+    "tempo livre agora",
+    "o que faço agora",
+)
+_CAPTURA_MARKERS = (
+    "ideia:",
+    "melhoria:",
+    "guarda isso",
+    "anotar",
+    "backlog",
+    "sugestão:",
+    "sugestao:",
+    "registrar ideia",
+)
+
+
+def _is_confirmacao(text: str) -> bool:
+    lower = text.lower().strip()
+    return lower in _CONFIRM_FRASES or lower.startswith(("sim ", "confirmo "))
+
+
+def _modo_para_texto(lower: str) -> str:
+    if any(m in lower for m in _TEMPO_LIVRE_MARKERS):
+        return "tempo_livre"
+    if any(m in lower for m in _CAPTURA_MARKERS):
+        return "captura_silenciosa"
+    return "normal"
+
+
 async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not _authorized(update):
         await _deny(update)
@@ -227,6 +278,9 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     lower = text.lower()
     parts = text.split()
+
+    if _is_confirmacao(text) and db.pendente_regra():
+        db.liberar_confirmacao_regra()
 
     if len(parts) >= 3 and parts[0].lower() == "pacto" and parts[1].lower() == "feito" and parts[2].isdigit():
         if db.concluir_compromisso(int(parts[2])):
@@ -247,7 +301,8 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await cmd_foco(update, context)
         return
 
-    await _agent_reply(update, text, mode="normal")
+    mode = _modo_para_texto(lower)
+    await _agent_reply(update, text, mode=mode)
 
 
 _whisper_model = None
@@ -415,6 +470,7 @@ def main() -> None:
         .build()
     )
     app.add_handler(CommandHandler("start", cmd_start))
+    app.add_handler(CommandHandler("regras", cmd_regras))
     app.add_handler(CommandHandler("foco", cmd_foco))
     app.add_handler(CommandHandler("fechamento", cmd_fechamento))
     app.add_handler(CommandHandler("destravar", cmd_destravar))

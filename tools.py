@@ -12,11 +12,14 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "salvar_tarefa",
-            "description": "Registra uma nova tarefa pendente (sem prazo, sem alertas).",
+            "description": "Registra tarefa pendente com metadados opcionais.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "descricao": {"type": "string", "description": "O que fazer, em poucas palavras."}
+                    "descricao": {"type": "string"},
+                    "prioridade": {"type": "string", "enum": ["baixa", "media", "alta"]},
+                    "dificuldade": {"type": "string", "enum": ["baixa", "media", "alta"]},
+                    "tempo_estimado_min": {"type": "integer"},
                 },
                 "required": ["descricao"],
             },
@@ -71,15 +74,15 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "salvar_ideia",
-            "description": "Guarda ideia no backlog do projeto indicado.",
+            "description": "Guarda ideia no backlog do projeto com metadados opcionais.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "conteudo": {"type": "string"},
-                    "projeto": {
-                        "type": "string",
-                        "description": "Cortex, MaderArte, Marcenaria ou Geral.",
-                    },
+                    "projeto": {"type": "string", "description": "Cortex, MaderArte, Marcenaria, Geral."},
+                    "prioridade": {"type": "string", "enum": ["baixa", "media", "alta"]},
+                    "dificuldade": {"type": "string", "enum": ["baixa", "media", "alta"]},
+                    "tempo_estimado_min": {"type": "integer"},
                 },
                 "required": ["conteudo"],
             },
@@ -214,6 +217,61 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "listar_regras",
+            "description": "Lista regras de comportamento aprendidas (ativas e inativas).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "apenas_ativas": {"type": "boolean", "description": "Padrão true."}
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "adicionar_regra",
+            "description": (
+                "Salva regra aprendida. Só após confirmação explícita 'sim' do usuário "
+                "na mensagem seguinte à proposta exibida no chat."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"regra": {"type": "string"}},
+                "required": ["regra"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "desativar_regra",
+            "description": (
+                "Desativa regra por id. Só após confirmação explícita 'sim' do usuário "
+                "depois de mostrar o texto exato da regra no chat."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"regra_id": {"type": "integer"}},
+                "required": ["regra_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "analisar_tempo_livre",
+            "description": (
+                "Analisa janela até fim do expediente, compromissos de hoje, "
+                "tarefas e ideias com tempo/dificuldade."
+            ),
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "salvar_memoria",
             "description": "Fato permanente (rotina marcenaria, filho, projetos ativos, etc.).",
             "parameters": {
@@ -232,7 +290,12 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
 def executar_ferramenta(nome: str, argumentos: dict[str, Any]) -> str:
     try:
         if nome == "salvar_tarefa":
-            tid = db.add_tarefa(argumentos["descricao"])
+            tid = db.add_tarefa(
+                argumentos["descricao"],
+                argumentos.get("prioridade", "media"),
+                argumentos.get("dificuldade", "media"),
+                argumentos.get("tempo_estimado_min"),
+            )
             return json.dumps({"ok": True, "tarefa_id": tid}, ensure_ascii=False)
         if nome == "concluir_tarefa":
             ok = db.concluir_tarefa(int(argumentos["tarefa_id"]))
@@ -260,6 +323,9 @@ def executar_ferramenta(nome: str, argumentos: dict[str, Any]) -> str:
             iid = db.add_ideia(
                 argumentos["conteudo"],
                 argumentos.get("projeto", "Geral"),
+                argumentos.get("prioridade", "media"),
+                argumentos.get("dificuldade", "media"),
+                argumentos.get("tempo_estimado_min"),
             )
             return json.dumps({"ok": True, "ideia_id": iid}, ensure_ascii=False)
         if nome == "listar_financas_recentes":
@@ -313,6 +379,52 @@ def executar_ferramenta(nome: str, argumentos: dict[str, Any]) -> str:
         if nome == "salvar_memoria":
             mid = db.salvar_memoria(argumentos["categoria"], argumentos["fato"])
             return json.dumps({"ok": True, "memoria_id": mid}, ensure_ascii=False)
+        if nome == "listar_regras":
+            ativas = argumentos.get("apenas_ativas", True)
+            return json.dumps(db.listar_regras(apenas_ativas=bool(ativas)), ensure_ascii=False)
+        if nome == "adicionar_regra":
+            texto = argumentos["regra"].strip()
+            if not db.regra_confirmacao_liberada():
+                db.registrar_pendente_regra("adicionar", texto)
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "codigo": "CONFIRMACAO_NECESSARIA",
+                        "regra_proposta": texto,
+                        "mensagem": (
+                            "Mostre esta regra ao usuário no chat e aguarde 'sim' "
+                            "na próxima mensagem antes de tentar salvar de novo."
+                        ),
+                    },
+                    ensure_ascii=False,
+                )
+            rid = db.adicionar_regra(texto)
+            db.consumir_confirmacao_regra()
+            db.limpar_pendente_regra()
+            return json.dumps({"ok": True, "regra_id": rid}, ensure_ascii=False)
+        if nome == "desativar_regra":
+            rid = int(argumentos["regra_id"])
+            reg = db.obter_regra(rid)
+            if not reg:
+                return json.dumps({"ok": False, "erro": "regra não encontrada"}, ensure_ascii=False)
+            if not db.regra_confirmacao_liberada():
+                db.registrar_pendente_regra("desativar", reg["regra"], rid)
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "codigo": "CONFIRMACAO_NECESSARIA",
+                        "regra_id": rid,
+                        "regra_proposta": reg["regra"],
+                        "mensagem": "Mostre o texto exato ao usuário e aguarde 'sim' para desativar.",
+                    },
+                    ensure_ascii=False,
+                )
+            ok = db.desativar_regra(rid)
+            db.consumir_confirmacao_regra()
+            db.limpar_pendente_regra()
+            return json.dumps({"ok": ok}, ensure_ascii=False)
+        if nome == "analisar_tempo_livre":
+            return json.dumps(db.analisar_tempo_livre(), ensure_ascii=False)
         return json.dumps({"ok": False, "erro": f"ferramenta desconhecida: {nome}"})
     except Exception as e:
         return json.dumps({"ok": False, "erro": str(e)}, ensure_ascii=False)
