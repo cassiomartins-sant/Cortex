@@ -1,0 +1,17 @@
+---
+description: Branches main (genérico) vs pessoal (main + perfil). Obrigatório em mudanças de código.
+alwaysApply: true
+---
+
+# Cortex — duas branches
+
+- **`main`**: só código e textos que servem **qualquer** usuário. Proibido em `agent.py`, `tools.py`, `main.py`, `database.py`: profissão, nomes de projetos pessoais, tools só suas (ex. `gerar_croqui`).
+- **`pessoal`**: **sempre** inclui tudo da `main` + extensões pessoais em commits **só nesta branch**.
+
+## Ao implementar pedidos
+
+1. Feature **genérica** → editar/commitar/push **`main`**; depois `scripts/sync-pessoal-from-main` e push **`pessoal`**.
+2. Feature **só pessoal** → após sync, commitar só em **`pessoal`**.
+3. Nunca remover da `pessoal` o que existe na `main` (modelo: pessoal = main + delta).
+
+Documentação: `docs/BRANCHES.md`.

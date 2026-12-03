@@ -11,6 +11,17 @@ APP_DIR="${APP_DIR:-$HOME/Cortex}"
 GITHUB_REPO="${GITHUB_REPO:-https://github.com/cassiomartins-sant/Cortex.git}"
 BRANCH="${BRANCH:-main}"
 PYTHON="${PYTHON:-python3}"
+
+# DEPLOY_BRANCH no .env da VPS (ex.: pessoal) sobrescreve o default main.
+load_deploy_branch() {
+  local envfile="${1:-}"
+  [[ -n "$envfile" && -f "$envfile" ]] || return 0
+  local val
+  val=$(grep -E '^DEPLOY_BRANCH=' "$envfile" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^["'\'']//' -e 's/["'\'']$//')
+  if [[ -n "$val" ]]; then
+    BRANCH="$val"
+  fi
+}
 SERVICE_NAME="${SERVICE_NAME:-cortex-bot}"
 VENV_DIR="${APP_DIR}/.venv"
 
@@ -99,6 +110,7 @@ restart_service() {
 }
 
 main() {
+  load_deploy_branch "${APP_DIR}/.env"
   case "${1:-}" in
     --bootstrap)
       bootstrap
@@ -119,7 +131,7 @@ main() {
       update_code
       install_deps
       restart_service
-      log "Deploy concluído."
+      log "Deploy concluído (branch: $BRANCH)."
       ;;
   esac
 }
