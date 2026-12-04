@@ -47,11 +47,13 @@ Detalhes das branches: [docs/BRANCHES.md](docs/BRANCHES.md).
 
 ### Croqui (branch `pessoal`)
 
-Token em [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens) — fine-grained com **Make calls to Inference Providers** (só "Read" não basta):
+**Recomendado (evita erros 402/410 do Hugging Face):** token em [replicate.com/account/api-tokens](https://replicate.com/account/api-tokens):
 
 ```bash
-HF_API_TOKEN=hf_...
+REPLICATE_API_TOKEN=r8_...
 ```
+
+Opcional: `HF_API_TOKEN` (Hugging Face Inference Providers — FLUX consome créditos; 402 = sem saldo).
 
 Reinicie com `./deploy.sh` após salvar o `.env`.
 

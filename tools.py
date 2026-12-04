@@ -38,7 +38,7 @@ _CROQUI_STYLE = (
 )
 
 _HF_FLUX_MODEL = "black-forest-labs/FLUX.1-schnell"
-_HF_FLUX_PROVIDERS = ("fal-ai", "hf-inference", "together")
+_DEFAULT_REPLICATE_MODEL = "google/imagen-4"
 
 _FOTOS_PENDENTES: list[dict[str, Any]] = []
 
@@ -47,19 +47,6 @@ def consumir_fotos_pendentes() -> list[dict[str, Any]]:
     items = list(_FOTOS_PENDENTES)
     _FOTOS_PENDENTES.clear()
     return items
-
-
-def _hf_erro(resp: httpx.Response) -> str:
-    try:
-        body = resp.json()
-        if isinstance(body, dict) and body.get("error"):
-            return str(body["error"])
-    except json.JSONDecodeError:
-        pass
-    texto = (resp.text or "").strip()
-    if texto and len(texto) < 400:
-        return texto
-    return f"HTTP {resp.status_code}"
 
 
 def _hf_api_token() -> str:
@@ -76,8 +63,13 @@ def _hf_api_token() -> str:
     return ""
 
 
+def _replicate_api_token() -> str:
+    _load_dotenv_once()
+    return os.environ.get("REPLICATE_API_TOKEN", "").strip()
+
+
 def croqui_imagem_configurado() -> bool:
-    return bool(_hf_api_token())
+    return bool(_hf_api_token() or _replicate_api_token())
 
 
 def _bytes_parecem_imagem(data: bytes, content_type: str) -> bool:
@@ -89,117 +81,97 @@ def _bytes_parecem_imagem(data: bytes, content_type: str) -> bool:
     return data.startswith(b"\x89PNG") or data.startswith(b"\xff\xd8")
 
 
-def _extrair_imagem_hf(resp: httpx.Response) -> bytes:
-    ctype = resp.headers.get("content-type") or ""
-    data = resp.content
-    if _bytes_parecem_imagem(data, ctype):
-        return data
-    if "json" in ctype.lower() or (data and data[:1] == b"{"):
-        body = resp.json()
-        if isinstance(body, dict):
-            err = body.get("error")
-            if err:
-                raise ValueError(str(err))
-            for key in ("image", "data", "output"):
-                val = body.get(key)
-                if isinstance(val, str) and len(val) > 100:
-                    decoded = base64.b64decode(val)
-                    if _bytes_parecem_imagem(decoded, "image/png"):
-                        return decoded
-    raise ValueError("resposta Hugging Face não contém imagem (verifique token Inference Providers).")
+def _traduzir_erro_hf(exc: Exception) -> str:
+    texto = str(exc)
+    if "402" in texto or "Payment Required" in texto:
+        return (
+            "Hugging Face Inference Providers sem créditos (erro 402). "
+            "Use REPLICATE_API_TOKEN (replicate.com — try-for-free) ou recarregue créditos HF."
+        )
+    if "410" in texto or "hf-inference" in texto:
+        return (
+            "FLUX no provedor hf-inference foi descontinuado (erro 410). "
+            "Use Replicate ou HF com provider auto (precisa créditos)."
+        )
+    return texto[:500]
 
 
-def _hf_providers() -> tuple[str, ...]:
-    raw = os.environ.get("HF_INFERENCE_PROVIDER", "").strip()
-    if raw:
-        return (raw,)
-    return _HF_FLUX_PROVIDERS
-
-
-def _gerar_croqui_hf_sdk(prompt_final: str, token: str) -> bytes:
+def _gerar_croqui_hf_auto(prompt_final: str, token: str) -> bytes:
     from huggingface_hub import InferenceClient
 
-    erros: list[str] = []
-    for provider in _hf_providers():
-        try:
-            client = InferenceClient(provider=provider, api_key=token)
-            image = client.text_to_image(
-                prompt_final,
-                model=_HF_FLUX_MODEL,
-                width=1024,
-                height=1024,
-            )
-            buf = BytesIO()
-            image.save(buf, format="PNG")
-            data = buf.getvalue()
-            if _bytes_parecem_imagem(data, "image/png"):
-                return data
-            erros.append(f"{provider}: imagem vazia")
-        except Exception as exc:
-            erros.append(f"{provider}: {exc}")
-    raise ValueError(" | ".join(erros[-3:]) if erros else "SDK HF falhou")
+    model = os.environ.get("HF_IMAGE_MODEL", _HF_FLUX_MODEL).strip()
+    client = InferenceClient(api_key=token, provider="auto")
+    image = client.text_to_image(prompt_final, model=model)
+    buf = BytesIO()
+    image.save(buf, format="PNG")
+    data = buf.getvalue()
+    if not _bytes_parecem_imagem(data, "image/png"):
+        raise ValueError("HF retornou imagem vazia")
+    return data
 
 
-def _gerar_croqui_hf_http(prompt_final: str, token: str) -> bytes:
-    headers = {
-        "Authorization": f"Bearer {token}",
-        "Accept": "image/png",
-        "Content-Type": "application/json",
-    }
-    payload: dict[str, Any] = {
-        "inputs": prompt_final,
-        "parameters": {"width": 1024, "height": 1024, "num_inference_steps": 8},
-    }
-    erros: list[str] = []
-    with httpx.Client(timeout=180.0) as client:
-        for provider in _hf_providers():
-            url = (
-                f"https://router.huggingface.co/{provider}/models/"
-                f"{_HF_FLUX_MODEL}"
-            )
-            for attempt in range(3):
-                resp = client.post(url, headers=headers, json=payload)
-                if resp.status_code == 200:
-                    try:
-                        return _extrair_imagem_hf(resp)
-                    except ValueError as exc:
-                        erros.append(f"{provider}: {exc}")
-                        break
-                msg = _hf_erro(resp)
-                if resp.status_code == 401:
-                    raise ValueError(
-                        f"Token Hugging Face inválido ou sem Inference Providers: {msg}"
-                    )
-                if resp.status_code in (429, 503) and attempt < 2:
-                    wait = 20 * (attempt + 1)
-                    retry_after = resp.headers.get("retry-after")
-                    if retry_after and retry_after.isdigit():
-                        wait = min(int(retry_after), 60)
-                    time.sleep(wait)
-                    continue
-                erros.append(f"{provider}: HTTP {resp.status_code} — {msg}")
-                break
-    raise ValueError(" | ".join(erros[-3:]) if erros else "HTTP HF falhou")
+def _gerar_croqui_replicate(prompt_final: str, token: str) -> bytes:
+    import replicate
+
+    model = os.environ.get("REPLICATE_IMAGE_MODEL", _DEFAULT_REPLICATE_MODEL).strip()
+    prev = os.environ.get("REPLICATE_API_TOKEN")
+    os.environ["REPLICATE_API_TOKEN"] = token
+    try:
+        output = replicate.run(
+            model,
+            input={"prompt": prompt_final},
+            wait=True,
+        )
+    finally:
+        if prev is None:
+            os.environ.pop("REPLICATE_API_TOKEN", None)
+        else:
+            os.environ["REPLICATE_API_TOKEN"] = prev
+
+    if isinstance(output, list):
+        if not output:
+            raise ValueError("Replicate não retornou arquivos")
+        raw = output[0].read()
+    elif hasattr(output, "read"):
+        raw = output.read()
+    elif isinstance(output, str) and output.startswith("http"):
+        with httpx.Client(timeout=120.0, follow_redirects=True) as client:
+            resp = client.get(output)
+            resp.raise_for_status()
+            raw = resp.content
+    else:
+        raise ValueError(f"Formato inesperado do Replicate: {type(output)}")
+    if not _bytes_parecem_imagem(raw, "image/png"):
+        raise ValueError("Replicate retornou dados inválidos")
+    return raw
 
 
 def _gerar_croqui_imagem(descricao_tecnica_ingles: str) -> bytes:
     desc = descricao_tecnica_ingles.strip()
     if not desc:
         raise ValueError("descricao_tecnica_ingles vazia")
-    token = _hf_api_token()
-    if not token:
+    if not croqui_imagem_configurado():
         raise ValueError(
-            "HF_API_TOKEN ausente no .env (VPS e PC). Token fine-grained em "
-            "https://huggingface.co/settings/tokens com Inference Providers."
+            "Configure HF_API_TOKEN ou REPLICATE_API_TOKEN no .env. "
+            "Recomendado: replicate.com/account/api-tokens (modelo try-for-free, ex. google/imagen-4)."
         )
     prompt_final = f"{_CROQUI_STYLE}, {desc}"
-    try:
-        return _gerar_croqui_hf_sdk(prompt_final, token)
-    except Exception as sdk_exc:
+    erros: list[str] = []
+    rep = _replicate_api_token()
+    if rep:
         try:
-            return _gerar_croqui_hf_http(prompt_final, token)
-        except Exception as http_exc:
-            raise ValueError(f"SDK: {sdk_exc} | HTTP: {http_exc}") from http_exc
+            return _gerar_croqui_replicate(prompt_final, rep)
+        except Exception as exc:
+            erros.append(f"Replicate: {exc}")
+
+    hf = _hf_api_token()
+    if hf:
+        try:
+            return _gerar_croqui_hf_auto(prompt_final, hf)
+        except Exception as exc:
+            erros.append(f"HuggingFace: {_traduzir_erro_hf(exc)}")
+
+    raise ValueError(" | ".join(erros) if erros else "Nenhum backend de imagem disponível")
 
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
@@ -472,7 +444,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "function": {
             "name": "gerar_croqui",
             "description": (
-                "Gera croqui técnico limpo (Hugging Face FLUX.1-schnell) a partir de descrição em INGLÊS. "
+                "Gera croqui técnico (Replicate ou Hugging Face) a partir de descrição em INGLÊS. "
                 "A imagem é enviada ao usuário no Telegram."
             ),
             "parameters": {
