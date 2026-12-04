@@ -1,0 +1,8 @@
+# Copie para /etc/cloudflared/config.yml e substitua TUNNEL_ID + hostname.
+# tunnel: cortex-deploy
+# credentials-file: /root/.cloudflared/TUNNEL_ID.json
+
+ingress:
+  - hostname: deploy.SEU_DOMINIO.com
+    service: http://127.0.0.1:18787
+  - service: http_status:404

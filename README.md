@@ -8,7 +8,8 @@ Bot Telegram para foco, pactos, tarefas, finanças e memória — pensado para q
 2. `cp .env.example .env` e preencha Telegram + LLM.
 3. `pip install -r requirements.txt` e `python main.py`.
 
-Deploy na VPS: ver [DEPLOY-VPS.md](DEPLOY-VPS.md).
+Deploy na VPS: [DEPLOY-VPS.md](DEPLOY-VPS.md).  
+Atualizar **sem SSH manual**: [docs/CLOUDFLARE-DEPLOY.md](docs/CLOUDFLARE-DEPLOY.md).
 
 ## Branches
 

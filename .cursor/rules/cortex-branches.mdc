@@ -15,3 +15,5 @@ alwaysApply: true
 3. Nunca remover da `pessoal` o que existe na `main` (modelo: pessoal = main + delta).
 
 Documentação: `docs/BRANCHES.md`.
+
+Atualizar VPS do usuário (se `CORTEX_DEPLOY_WEBHOOK_*` no `.env` local): rodar `scripts/trigger-vps-deploy.ps1` ou `trigger-vps-deploy.sh`.
