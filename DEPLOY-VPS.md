@@ -33,6 +33,8 @@ No terminal da VPS:
 cd ~/Cortex && ./deploy.sh
 ```
 
+**Sem comandos na VPS?** Configure uma vez o túnel Cloudflare + webhook: [docs/CLOUDFLARE-DEPLOY.md](docs/CLOUDFLARE-DEPLOY.md). Depois use `.\scripts\trigger-vps-deploy.ps1` no PC.
+
 O script usa a branch **`main`** por padrão. Para o bot com extensões pessoais, no `.env` da VPS:
 
 ```bash
