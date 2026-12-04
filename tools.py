@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import base64
 import json
 import os
 import time
 from typing import Any
-from urllib.parse import quote
 
 import httpx
 
@@ -16,6 +14,11 @@ import database as db
 _CROQUI_STYLE = (
     "clean architectural woodworking sketch, isometric perspective line drawing "
     "on white background, minimal shading, technical furniture concept"
+)
+
+_HF_FLUX_URL = (
+    "https://router.huggingface.co/hf-inference/models/"
+    "black-forest-labs/FLUX.1-schnell"
 )
 
 _FOTOS_PENDENTES: list[dict[str, Any]] = []
@@ -27,14 +30,11 @@ def consumir_fotos_pendentes() -> list[dict[str, Any]]:
     return items
 
 
-def _pollinations_erro_mensagem(resp: httpx.Response) -> str:
+def _hf_erro(resp: httpx.Response) -> str:
     try:
         body = resp.json()
-        err = body.get("error") or {}
-        if isinstance(err, dict) and err.get("message"):
-            return str(err["message"])
-        if body.get("message"):
-            return str(body["message"])
+        if isinstance(body, dict) and body.get("error"):
+            return str(body["error"])
     except json.JSONDecodeError:
         pass
     texto = (resp.text or "").strip()
@@ -43,122 +43,50 @@ def _pollinations_erro_mensagem(resp: httpx.Response) -> str:
     return f"HTTP {resp.status_code}"
 
 
-def _extrair_bytes_imagem_gemini(body: dict[str, Any]) -> bytes:
-    for cand in body.get("candidates") or []:
-        content = cand.get("content") or {}
-        for part in content.get("parts") or []:
-            inline = part.get("inlineData") or part.get("inline_data")
-            if not inline:
-                continue
-            raw = inline.get("data")
-            if not raw:
-                continue
-            data = base64.b64decode(raw)
-            if len(data) >= 1000:
-                return data
-    prompt_fb = body.get("promptFeedback") or body.get("prompt_feedback")
-    block = (prompt_fb or {}).get("blockReason") or (prompt_fb or {}).get("block_reason")
-    if block:
-        raise ValueError(f"Gemini bloqueou o prompt: {block}")
-    raise ValueError("Gemini não retornou imagem na resposta.")
-
-
-def _gemini_erro(resp: httpx.Response) -> str:
-    try:
-        err = resp.json().get("error") or {}
-        msg = err.get("message")
-        if msg:
-            return str(msg)
-    except json.JSONDecodeError:
-        pass
-    return f"HTTP {resp.status_code}"
-
-
-def _gerar_croqui_gemini(descricao_tecnica_ingles: str) -> bytes:
-    desc = descricao_tecnica_ingles.strip()
-    if not desc:
-        raise ValueError("descricao_tecnica_ingles vazia")
-    key = os.environ.get("LLM_API_KEY", "").strip()
-    if not key:
-        raise ValueError("LLM_API_KEY ausente — use a mesma chave do Gemini no .env.")
-    model = os.environ.get("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image").strip()
-    prompt = f"{_CROQUI_STYLE}, {desc}"
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-    payload = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"responseModalities": ["IMAGE"]},
-    }
-    with httpx.Client(timeout=180.0) as client:
-        resp = client.post(url, params={"key": key}, json=payload)
-    if resp.status_code == 429:
-        raise ValueError(
-            "Cota do Gemini para imagens (429). Confere limites em "
-            "https://aistudio.google.com/ ou tenta de novo em alguns minutos."
-        )
-    if resp.status_code == 404:
-        raise ValueError(
-            f"Modelo de imagem '{model}' indisponível. Ajuste GEMINI_IMAGE_MODEL no .env."
-        )
-    if resp.status_code != 200:
-        raise ValueError(f"Gemini imagem: {_gemini_erro(resp)}")
-    return _extrair_bytes_imagem_gemini(resp.json())
+def _bytes_parecem_imagem(data: bytes, content_type: str) -> bool:
+    if len(data) < 1000:
+        return False
+    ctype = content_type.lower()
+    if "image" in ctype:
+        return True
+    return data.startswith(b"\x89PNG") or data.startswith(b"\xff\xd8\xff")
 
 
 def _gerar_croqui_imagem(descricao_tecnica_ingles: str) -> bytes:
-    """Gemini (LLM_API_KEY) primeiro; Pollinations só se POLLINATIONS_API_KEY existir."""
-    try:
-        return _gerar_croqui_gemini(descricao_tecnica_ingles)
-    except Exception as gemini_exc:
-        pol = os.environ.get("POLLINATIONS_API_KEY", "").strip()
-        if not pol:
-            raise gemini_exc
-        try:
-            return _gerar_croqui_pollinations(descricao_tecnica_ingles)
-        except Exception as pol_exc:
-            raise ValueError(
-                f"Gemini: {gemini_exc} | Pollinations (fallback): {pol_exc}"
-            ) from pol_exc
-
-
-def _gerar_croqui_pollinations(descricao_tecnica_ingles: str) -> bytes:
     desc = descricao_tecnica_ingles.strip()
     if not desc:
         raise ValueError("descricao_tecnica_ingles vazia")
-    key = os.environ.get("POLLINATIONS_API_KEY", "").strip()
-    if not key:
-        raise ValueError("POLLINATIONS_API_KEY ausente (fallback opcional).")
-    prompt = f"{_CROQUI_STYLE}, {desc}"
-    url = f"https://gen.pollinations.ai/image/{quote(prompt, safe='')}"
-    params = {
-        "width": 1024,
-        "height": 1024,
-        "model": "black-forest-labs/flux.1-schnell",
-        "key": key,
-    }
+    token = os.environ.get("HF_API_TOKEN", "").strip()
+    if not token:
+        raise ValueError(
+            "HF_API_TOKEN ausente no .env. Token gratuito com permissão de leitura: "
+            "https://huggingface.co/settings/tokens"
+        )
+    prompt_final = f"{_CROQUI_STYLE}, {desc}"
+    headers = {"Authorization": f"Bearer {token}"}
+    payload = {"inputs": prompt_final}
     last_err = "falha desconhecida"
-    with httpx.Client(timeout=120.0, follow_redirects=True) as client:
-        for attempt in range(3):
-            resp = client.get(url, params=params)
+    with httpx.Client(timeout=180.0) as client:
+        for attempt in range(4):
+            resp = client.post(_HF_FLUX_URL, headers=headers, json=payload)
             if resp.status_code == 200:
                 data = resp.content
-                ctype = (resp.headers.get("content-type") or "").lower()
-                if "image" in ctype and len(data) >= 1000:
+                if _bytes_parecem_imagem(data, resp.headers.get("content-type") or ""):
                     return data
                 last_err = "resposta não parece imagem"
                 break
-            last_err = _pollinations_erro_mensagem(resp)
-            if resp.status_code in (429, 503) and attempt < 2:
-                wait = int(resp.headers.get("retry-after", "20"))
-                time.sleep(min(max(wait, 10), 45))
+            last_err = _hf_erro(resp)
+            if resp.status_code in (429, 503) and attempt < 3:
+                wait = 20 * (attempt + 1)
+                retry_after = resp.headers.get("retry-after")
+                if retry_after and retry_after.isdigit():
+                    wait = min(int(retry_after), 60)
+                time.sleep(wait)
                 continue
             if resp.status_code == 401:
-                raise ValueError(
-                    f"Chave Pollinations inválida ou expirada: {last_err}"
-                )
-            if resp.status_code == 402:
-                raise ValueError(f"Limite/cota Pollinations: {last_err}")
+                raise ValueError(f"HF_API_TOKEN inválido: {last_err}")
             break
-    raise ValueError(f"Pollinations não gerou imagem: {last_err}")
+    raise ValueError(f"Hugging Face (FLUX.1-schnell): {last_err}")
 
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
@@ -431,7 +359,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "function": {
             "name": "gerar_croqui",
             "description": (
-                "Gera croqui técnico limpo (Gemini imagem, mesma LLM_API_KEY) a partir de descrição em INGLÊS. "
+                "Gera croqui técnico limpo (Hugging Face FLUX.1-schnell) a partir de descrição em INGLÊS. "
                 "A imagem é enviada ao usuário no Telegram."
             ),
             "parameters": {
