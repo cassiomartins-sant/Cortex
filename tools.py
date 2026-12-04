@@ -5,8 +5,10 @@ from __future__ import annotations
 import base64
 import json
 import os
+import random
 import time
 from io import BytesIO
+from urllib.parse import quote
 from pathlib import Path
 from typing import Any
 
@@ -38,7 +40,9 @@ _CROQUI_STYLE = (
 )
 
 _HF_FLUX_MODEL = "black-forest-labs/FLUX.1-schnell"
-_DEFAULT_REPLICATE_MODEL = "google/imagen-4"
+_DEFAULT_REPLICATE_MODEL = "black-forest-labs/flux-schnell"
+_DEFAULT_CROQUI_BACKENDS = "pollinations,cloudflare,replicate,hf"
+_CF_FLUX_SCHNELL = "@cf/black-forest-labs/flux-1-schnell"
 
 _FOTOS_PENDENTES: list[dict[str, Any]] = []
 
@@ -68,7 +72,31 @@ def _replicate_api_token() -> str:
     return os.environ.get("REPLICATE_API_TOKEN", "").strip()
 
 
+def _cloudflare_ai_credentials() -> tuple[str, str]:
+    _load_dotenv_once()
+    account = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
+    token = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
+    return account, token
+
+
+def _pollinations_habilitado() -> bool:
+    _load_dotenv_once()
+    val = os.environ.get("CROQUI_POLLINATIONS", "true").strip().lower()
+    return val not in ("0", "false", "no", "off")
+
+
+def _croqui_backends_ordem() -> list[str]:
+    _load_dotenv_once()
+    raw = os.environ.get("CROQUI_IMAGE_BACKENDS", _DEFAULT_CROQUI_BACKENDS).strip()
+    return [p.strip().lower() for p in raw.split(",") if p.strip()]
+
+
 def croqui_imagem_configurado() -> bool:
+    if _pollinations_habilitado():
+        return True
+    account, cf_token = _cloudflare_ai_credentials()
+    if account and cf_token:
+        return True
     return bool(_hf_api_token() or _replicate_api_token())
 
 
@@ -81,17 +109,111 @@ def _bytes_parecem_imagem(data: bytes, content_type: str) -> bool:
     return data.startswith(b"\x89PNG") or data.startswith(b"\xff\xd8")
 
 
+def _traduzir_erro_replicate(exc: Exception) -> str:
+    texto = str(exc)
+    if "402" in texto or "Insufficient credit" in texto:
+        return (
+            "Replicate sem crédito (erro 402). Em replicate.com/account/billing adicione saldo "
+            "(flux-schnell ~US$0,025/imagem)."
+        )
+    if "410" in texto or "no longer available" in texto:
+        return (
+            "Modelo Replicate descontinuado (erro 410). Ajuste REPLICATE_IMAGE_MODEL "
+            "(padrão: black-forest-labs/flux-schnell)."
+        )
+    return texto[:500]
+
+
 def _traduzir_erro_hf(exc: Exception) -> str:
     texto = str(exc)
     if "402" in texto or "Payment Required" in texto:
         return (
             "Hugging Face Inference Providers sem créditos (erro 402). "
-            "Use REPLICATE_API_TOKEN (replicate.com — try-for-free) ou recarregue créditos HF."
+            "Use Pollinations (grátis, padrão) ou recarregue créditos HF / outro backend no .env."
         )
     if "410" in texto or "hf-inference" in texto:
         return (
             "FLUX no provedor hf-inference foi descontinuado (erro 410). "
-            "Use Replicate ou HF com provider auto (precisa créditos)."
+            "Use Pollinations (padrão) ou HF com provider auto (precisa créditos)."
+        )
+    return texto[:500]
+
+
+def _traduzir_erro_pollinations(status: int, headers: httpx.Headers, corpo: str) -> str:
+    if status in (402, 429):
+        retry = headers.get("Retry-After", "").strip()
+        extra = f" Tente de novo em {retry}s." if retry.isdigit() else " Aguarde ~45s (limite gratuito por IP)."
+        return f"Pollinations: limite gratuito (HTTP {status}).{extra}"
+    if status == 503:
+        return "Pollinations indisponível (HTTP 503). Tente de novo em instantes."
+    return f"Pollinations HTTP {status}: {corpo[:200]}"
+
+
+def _gerar_croqui_pollinations(prompt_final: str) -> bytes:
+    seed = random.randint(0, 2_147_483_647)
+    path = quote(prompt_final, safe="")
+    url = f"https://image.pollinations.ai/prompt/{path}"
+    params = {
+        "width": 768,
+        "height": 768,
+        "seed": seed,
+        "model": "flux",
+        "nologo": "true",
+        "safe": "false",
+    }
+    with httpx.Client(timeout=180.0, follow_redirects=True) as client:
+        resp = client.get(url, params=params)
+        if resp.status_code == 503:
+            time.sleep(5)
+            resp = client.get(url, params=params)
+        if resp.status_code != 200:
+            raise ValueError(
+                _traduzir_erro_pollinations(resp.status_code, resp.headers, resp.text)
+            )
+        raw = resp.content
+        ctype = resp.headers.get("content-type", "image/jpeg")
+    if not _bytes_parecem_imagem(raw, ctype):
+        raise ValueError("Pollinations não retornou imagem válida")
+    return raw
+
+
+def _gerar_croqui_cloudflare(prompt_final: str, account_id: str, api_token: str) -> bytes:
+    model = os.environ.get("CLOUDFLARE_IMAGE_MODEL", _CF_FLUX_SCHNELL).strip()
+    url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model}"
+    payload = {"prompt": prompt_final, "steps": 4}
+    with httpx.Client(timeout=180.0) as client:
+        resp = client.post(
+            url,
+            headers={"Authorization": f"Bearer {api_token}"},
+            json=payload,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+    if not data.get("success", True) and "result" not in data:
+        raise ValueError(f"Cloudflare AI: {str(data)[:300]}")
+    result = data.get("result") or data
+    if isinstance(result, dict) and result.get("image"):
+        raw = base64.standard_b64decode(result["image"])
+    elif isinstance(result, bytes):
+        raw = result
+    else:
+        raise ValueError("Cloudflare AI: resposta sem campo image")
+    if not _bytes_parecem_imagem(raw, "image/png"):
+        raise ValueError("Cloudflare AI retornou dados inválidos")
+    return raw
+
+
+def _traduzir_erro_cloudflare(exc: Exception) -> str:
+    texto = str(exc)
+    if "401" in texto or "403" in texto:
+        return (
+            "Cloudflare Workers AI: token ou permissões inválidas "
+            "(CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN com Workers AI)."
+        )
+    if "10000" in texto or "neuron" in texto.lower() or "limit" in texto.lower():
+        return (
+            "Cloudflare Workers AI: cota diária de neurons esgotada "
+            "(10k/dia no tier gratuito; reset 00:00 UTC)."
         )
     return texto[:500]
 
@@ -119,7 +241,12 @@ def _gerar_croqui_replicate(prompt_final: str, token: str) -> bytes:
     try:
         output = replicate.run(
             model,
-            input={"prompt": prompt_final},
+            input={
+                "prompt": prompt_final,
+                "num_inference_steps": 4,
+                "output_format": "png",
+                "aspect_ratio": "1:1",
+            },
             wait=True,
         )
     finally:
@@ -152,24 +279,45 @@ def _gerar_croqui_imagem(descricao_tecnica_ingles: str) -> bytes:
         raise ValueError("descricao_tecnica_ingles vazia")
     if not croqui_imagem_configurado():
         raise ValueError(
-            "Configure HF_API_TOKEN ou REPLICATE_API_TOKEN no .env. "
-            "Recomendado: replicate.com/account/api-tokens (modelo try-for-free, ex. google/imagen-4)."
+            "Nenhum backend de croqui disponível. Padrão: Pollinations (grátis, sem token). "
+            "Opcional: CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN, REPLICATE_API_TOKEN, HF_API_TOKEN."
         )
     prompt_final = f"{_CROQUI_STYLE}, {desc}"
     erros: list[str] = []
+    account_id, cf_token = _cloudflare_ai_credentials()
     rep = _replicate_api_token()
-    if rep:
-        try:
-            return _gerar_croqui_replicate(prompt_final, rep)
-        except Exception as exc:
-            erros.append(f"Replicate: {exc}")
-
     hf = _hf_api_token()
-    if hf:
+
+    handlers: dict[str, Any] = {
+        "pollinations": lambda: _gerar_croqui_pollinations(prompt_final),
+        "cloudflare": lambda: _gerar_croqui_cloudflare(prompt_final, account_id, cf_token),
+        "replicate": lambda: _gerar_croqui_replicate(prompt_final, rep),
+        "hf": lambda: _gerar_croqui_hf_auto(prompt_final, hf),
+    }
+
+    for nome in _croqui_backends_ordem():
+        if nome == "pollinations" and not _pollinations_habilitado():
+            continue
+        if nome == "cloudflare" and not (account_id and cf_token):
+            continue
+        if nome == "replicate" and not rep:
+            continue
+        if nome == "hf" and not hf:
+            continue
+        fn = handlers.get(nome)
+        if fn is None:
+            continue
         try:
-            return _gerar_croqui_hf_auto(prompt_final, hf)
+            return fn()
         except Exception as exc:
-            erros.append(f"HuggingFace: {_traduzir_erro_hf(exc)}")
+            if nome == "replicate":
+                erros.append(f"Replicate: {_traduzir_erro_replicate(exc)}")
+            elif nome == "hf":
+                erros.append(f"HuggingFace: {_traduzir_erro_hf(exc)}")
+            elif nome == "cloudflare":
+                erros.append(f"Cloudflare: {_traduzir_erro_cloudflare(exc)}")
+            else:
+                erros.append(f"{nome}: {exc}")
 
     raise ValueError(" | ".join(erros) if erros else "Nenhum backend de imagem disponível")
 
@@ -444,8 +592,8 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "function": {
             "name": "gerar_croqui",
             "description": (
-                "Gera croqui técnico (Replicate ou Hugging Face) a partir de descrição em INGLÊS. "
-                "A imagem é enviada ao usuário no Telegram."
+                "Gera croqui técnico (Pollinations grátis por padrão; opcional Cloudflare/Replicate/HF) "
+                "a partir de descrição em INGLÊS. A imagem é enviada ao usuário no Telegram."
             ),
             "parameters": {
                 "type": "object",

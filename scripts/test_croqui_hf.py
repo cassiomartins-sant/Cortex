@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Testa gerar_croqui localmente (lê .env). Uso: python scripts/test_croqui_hf.py"""
+"""Testa gerar_croqui localmente (lê .env; padrão Pollinations grátis). Uso: python scripts/test_croqui_hf.py"""
 
 from __future__ import annotations
 

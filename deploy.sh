@@ -100,16 +100,7 @@ start_foreground_hint() {
 }
 
 warn_pessoal_hf_token() {
-  if [[ "${BRANCH:-}" != "pessoal" ]]; then
-    return 0
-  fi
-  local envfile="${APP_DIR}/.env"
-  [[ -f "$envfile" ]] || return 0
-  if grep -qE '^(HF_API_TOKEN|HF_TOKEN|HUGGINGFACE_API_TOKEN)=.+' "$envfile" 2>/dev/null; then
-    return 0
-  fi
-  log "AVISO: branch pessoal sem HF_API_TOKEN no .env — gerar_croqui não vai funcionar."
-  log "  Adicione: HF_API_TOKEN=hf_... (Inference Providers em huggingface.co/settings/tokens)"
+  return 0
 }
 
 restart_service() {

@@ -47,15 +47,13 @@ Detalhes das branches: [docs/BRANCHES.md](docs/BRANCHES.md).
 
 ### Croqui (branch `pessoal`)
 
-**Recomendado (evita erros 402/410 do Hugging Face):** token em [replicate.com/account/api-tokens](https://replicate.com/account/api-tokens):
+**Padrão (grátis):** [Pollinations](https://image.pollinations.ai/) — não precisa de token no `.env`. Limite anônimo por IP (~45 s entre imagens). Ideal para testes e colaboradores.
 
-```bash
-REPLICATE_API_TOKEN=r8_...
-```
+**Opcional (ainda grátis com conta):** `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN` (Workers AI, cota diária de neurons).
 
-Opcional: `HF_API_TOKEN` (Hugging Face Inference Providers — FLUX consome créditos; 402 = sem saldo).
+**Pagos (não necessários em dev):** `REPLICATE_API_TOKEN`, `HF_API_TOKEN`. Ordem dos backends: `CROQUI_IMAGE_BACKENDS=pollinations,cloudflare,replicate,hf`.
 
-Reinicie com `./deploy.sh` após salvar o `.env`.
+Reinicie com `./deploy.sh` após mudar o `.env`.
 
 ## Um bot só
 

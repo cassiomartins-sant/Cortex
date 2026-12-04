@@ -548,11 +548,11 @@ def main() -> None:
 
     _croqui_ok = getattr(cortex_tools, "croqui_imagem_configurado", None)
     if _croqui_ok and _croqui_ok():
-        logger.info("gerar_croqui: token de imagem configurado (Replicate ou HF)")
-    elif _croqui_ok:
-        logger.warning(
-            "gerar_croqui indisponível: falta REPLICATE_API_TOKEN ou HF_API_TOKEN no .env"
+        logger.info(
+            "gerar_croqui: ativo (padrão Pollinations grátis; fallbacks se houver token no .env)"
         )
+    elif _croqui_ok:
+        logger.warning("gerar_croqui indisponível: nenhum backend configurado")
     logger.info("Cortex iniciando (user_id=%s)", ALLOWED_USER_ID)
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 
