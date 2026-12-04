@@ -6,11 +6,31 @@ import base64
 import json
 import os
 import time
+from io import BytesIO
+from pathlib import Path
 from typing import Any
 
 import httpx
 
 import database as db
+
+_ROOT = Path(__file__).resolve().parent
+_DOTENV_LOADED = False
+
+
+def _load_dotenv_once() -> None:
+    global _DOTENV_LOADED
+    if _DOTENV_LOADED:
+        return
+    env_path = _ROOT / ".env"
+    if env_path.is_file():
+        try:
+            from dotenv import load_dotenv
+
+            load_dotenv(env_path, override=False)
+        except ImportError:
+            pass
+    _DOTENV_LOADED = True
 
 _CROQUI_STYLE = (
     "clean architectural woodworking sketch, isometric perspective line drawing "
@@ -43,6 +63,7 @@ def _hf_erro(resp: httpx.Response) -> str:
 
 
 def _hf_api_token() -> str:
+    _load_dotenv_once()
     for var in (
         "HF_API_TOKEN",
         "HF_TOKEN",
@@ -55,13 +76,17 @@ def _hf_api_token() -> str:
     return ""
 
 
+def croqui_imagem_configurado() -> bool:
+    return bool(_hf_api_token())
+
+
 def _bytes_parecem_imagem(data: bytes, content_type: str) -> bool:
     if len(data) < 1000:
         return False
     ctype = content_type.lower()
     if "image" in ctype:
         return True
-    return data.startswith(b"\x89PNG") or data.startswith(b"\xff\xd8\xff")
+    return data.startswith(b"\x89PNG") or data.startswith(b"\xff\xd8")
 
 
 def _extrair_imagem_hf(resp: httpx.Response) -> bytes:
@@ -91,17 +116,31 @@ def _hf_providers() -> tuple[str, ...]:
     return _HF_FLUX_PROVIDERS
 
 
-def _gerar_croqui_imagem(descricao_tecnica_ingles: str) -> bytes:
-    desc = descricao_tecnica_ingles.strip()
-    if not desc:
-        raise ValueError("descricao_tecnica_ingles vazia")
-    token = _hf_api_token()
-    if not token:
-        raise ValueError(
-            "HF_API_TOKEN ausente no .env. Crie em https://huggingface.co/settings/tokens "
-            'com permissão "Inference Providers" (não basta só Read).'
-        )
-    prompt_final = f"{_CROQUI_STYLE}, {desc}"
+def _gerar_croqui_hf_sdk(prompt_final: str, token: str) -> bytes:
+    from huggingface_hub import InferenceClient
+
+    erros: list[str] = []
+    for provider in _hf_providers():
+        try:
+            client = InferenceClient(provider=provider, api_key=token)
+            image = client.text_to_image(
+                prompt_final,
+                model=_HF_FLUX_MODEL,
+                width=1024,
+                height=1024,
+            )
+            buf = BytesIO()
+            image.save(buf, format="PNG")
+            data = buf.getvalue()
+            if _bytes_parecem_imagem(data, "image/png"):
+                return data
+            erros.append(f"{provider}: imagem vazia")
+        except Exception as exc:
+            erros.append(f"{provider}: {exc}")
+    raise ValueError(" | ".join(erros[-3:]) if erros else "SDK HF falhou")
+
+
+def _gerar_croqui_hf_http(prompt_final: str, token: str) -> bytes:
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "image/png",
@@ -140,8 +179,27 @@ def _gerar_croqui_imagem(descricao_tecnica_ingles: str) -> bytes:
                     continue
                 erros.append(f"{provider}: HTTP {resp.status_code} — {msg}")
                 break
-    detalhe = " | ".join(erros[-3:]) if erros else "falha desconhecida"
-    raise ValueError(f"Hugging Face FLUX.1-schnell: {detalhe}")
+    raise ValueError(" | ".join(erros[-3:]) if erros else "HTTP HF falhou")
+
+
+def _gerar_croqui_imagem(descricao_tecnica_ingles: str) -> bytes:
+    desc = descricao_tecnica_ingles.strip()
+    if not desc:
+        raise ValueError("descricao_tecnica_ingles vazia")
+    token = _hf_api_token()
+    if not token:
+        raise ValueError(
+            "HF_API_TOKEN ausente no .env (VPS e PC). Token fine-grained em "
+            "https://huggingface.co/settings/tokens com Inference Providers."
+        )
+    prompt_final = f"{_CROQUI_STYLE}, {desc}"
+    try:
+        return _gerar_croqui_hf_sdk(prompt_final, token)
+    except Exception as sdk_exc:
+        try:
+            return _gerar_croqui_hf_http(prompt_final, token)
+        except Exception as http_exc:
+            raise ValueError(f"SDK: {sdk_exc} | HTTP: {http_exc}") from http_exc
 
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [

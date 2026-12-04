@@ -25,6 +25,7 @@ from telegram.ext import (
 )
 
 import database as db
+import tools as cortex_tools
 from agent import mensagem_proativa, responder
 
 _ROOT = Path(__file__).resolve().parent
@@ -545,6 +546,14 @@ def main() -> None:
     app.add_handler(MessageHandler(filters.VOICE, on_voice))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
 
+    _croqui_ok = getattr(cortex_tools, "croqui_imagem_configurado", None)
+    if _croqui_ok and _croqui_ok():
+        logger.info("gerar_croqui: HF_API_TOKEN carregado")
+    elif _croqui_ok:
+        logger.warning(
+            "gerar_croqui indisponível: HF_API_TOKEN vazio no .env — "
+            "croquis não serão gerados até configurar (Inference Providers)."
+        )
     logger.info("Cortex iniciando (user_id=%s)", ALLOWED_USER_ID)
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 
