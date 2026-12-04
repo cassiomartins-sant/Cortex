@@ -43,10 +43,16 @@ def _hf_erro(resp: httpx.Response) -> str:
 
 
 def _hf_api_token() -> str:
-    return (
-        os.environ.get("HF_API_TOKEN", "").strip()
-        or os.environ.get("HF_TOKEN", "").strip()
-    )
+    for var in (
+        "HF_API_TOKEN",
+        "HF_TOKEN",
+        "HUGGINGFACE_API_TOKEN",
+        "HUGGING_FACE_API_KEY",
+    ):
+        val = os.environ.get(var, "").strip()
+        if val:
+            return val
+    return ""
 
 
 def _bytes_parecem_imagem(data: bytes, content_type: str) -> bool:
