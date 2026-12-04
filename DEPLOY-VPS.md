@@ -43,11 +43,13 @@ Detalhes das branches: [docs/BRANCHES.md](docs/BRANCHES.md).
 
 ### Croqui (branch `pessoal`)
 
-Token gratuito em [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens) (permissão de leitura):
+Token em [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens) — fine-grained com **Make calls to Inference Providers** (só "Read" não basta):
 
 ```bash
 HF_API_TOKEN=hf_...
 ```
+
+Reinicie com `./deploy.sh` após salvar o `.env`.
 
 ## Um bot só
 

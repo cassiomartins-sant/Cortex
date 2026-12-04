@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import time
@@ -16,10 +17,8 @@ _CROQUI_STYLE = (
     "on white background, minimal shading, technical furniture concept"
 )
 
-_HF_FLUX_URL = (
-    "https://router.huggingface.co/hf-inference/models/"
-    "black-forest-labs/FLUX.1-schnell"
-)
+_HF_FLUX_MODEL = "black-forest-labs/FLUX.1-schnell"
+_HF_FLUX_PROVIDERS = ("fal-ai", "hf-inference", "together")
 
 _FOTOS_PENDENTES: list[dict[str, Any]] = []
 
@@ -43,6 +42,13 @@ def _hf_erro(resp: httpx.Response) -> str:
     return f"HTTP {resp.status_code}"
 
 
+def _hf_api_token() -> str:
+    return (
+        os.environ.get("HF_API_TOKEN", "").strip()
+        or os.environ.get("HF_TOKEN", "").strip()
+    )
+
+
 def _bytes_parecem_imagem(data: bytes, content_type: str) -> bool:
     if len(data) < 1000:
         return False
@@ -52,41 +58,84 @@ def _bytes_parecem_imagem(data: bytes, content_type: str) -> bool:
     return data.startswith(b"\x89PNG") or data.startswith(b"\xff\xd8\xff")
 
 
+def _extrair_imagem_hf(resp: httpx.Response) -> bytes:
+    ctype = resp.headers.get("content-type") or ""
+    data = resp.content
+    if _bytes_parecem_imagem(data, ctype):
+        return data
+    if "json" in ctype.lower() or (data and data[:1] == b"{"):
+        body = resp.json()
+        if isinstance(body, dict):
+            err = body.get("error")
+            if err:
+                raise ValueError(str(err))
+            for key in ("image", "data", "output"):
+                val = body.get(key)
+                if isinstance(val, str) and len(val) > 100:
+                    decoded = base64.b64decode(val)
+                    if _bytes_parecem_imagem(decoded, "image/png"):
+                        return decoded
+    raise ValueError("resposta Hugging Face não contém imagem (verifique token Inference Providers).")
+
+
+def _hf_providers() -> tuple[str, ...]:
+    raw = os.environ.get("HF_INFERENCE_PROVIDER", "").strip()
+    if raw:
+        return (raw,)
+    return _HF_FLUX_PROVIDERS
+
+
 def _gerar_croqui_imagem(descricao_tecnica_ingles: str) -> bytes:
     desc = descricao_tecnica_ingles.strip()
     if not desc:
         raise ValueError("descricao_tecnica_ingles vazia")
-    token = os.environ.get("HF_API_TOKEN", "").strip()
+    token = _hf_api_token()
     if not token:
         raise ValueError(
-            "HF_API_TOKEN ausente no .env. Token gratuito com permissão de leitura: "
-            "https://huggingface.co/settings/tokens"
+            "HF_API_TOKEN ausente no .env. Crie em https://huggingface.co/settings/tokens "
+            'com permissão "Inference Providers" (não basta só Read).'
         )
     prompt_final = f"{_CROQUI_STYLE}, {desc}"
-    headers = {"Authorization": f"Bearer {token}"}
-    payload = {"inputs": prompt_final}
-    last_err = "falha desconhecida"
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "image/png",
+        "Content-Type": "application/json",
+    }
+    payload: dict[str, Any] = {
+        "inputs": prompt_final,
+        "parameters": {"width": 1024, "height": 1024, "num_inference_steps": 8},
+    }
+    erros: list[str] = []
     with httpx.Client(timeout=180.0) as client:
-        for attempt in range(4):
-            resp = client.post(_HF_FLUX_URL, headers=headers, json=payload)
-            if resp.status_code == 200:
-                data = resp.content
-                if _bytes_parecem_imagem(data, resp.headers.get("content-type") or ""):
-                    return data
-                last_err = "resposta não parece imagem"
+        for provider in _hf_providers():
+            url = (
+                f"https://router.huggingface.co/{provider}/models/"
+                f"{_HF_FLUX_MODEL}"
+            )
+            for attempt in range(3):
+                resp = client.post(url, headers=headers, json=payload)
+                if resp.status_code == 200:
+                    try:
+                        return _extrair_imagem_hf(resp)
+                    except ValueError as exc:
+                        erros.append(f"{provider}: {exc}")
+                        break
+                msg = _hf_erro(resp)
+                if resp.status_code == 401:
+                    raise ValueError(
+                        f"Token Hugging Face inválido ou sem Inference Providers: {msg}"
+                    )
+                if resp.status_code in (429, 503) and attempt < 2:
+                    wait = 20 * (attempt + 1)
+                    retry_after = resp.headers.get("retry-after")
+                    if retry_after and retry_after.isdigit():
+                        wait = min(int(retry_after), 60)
+                    time.sleep(wait)
+                    continue
+                erros.append(f"{provider}: HTTP {resp.status_code} — {msg}")
                 break
-            last_err = _hf_erro(resp)
-            if resp.status_code in (429, 503) and attempt < 3:
-                wait = 20 * (attempt + 1)
-                retry_after = resp.headers.get("retry-after")
-                if retry_after and retry_after.isdigit():
-                    wait = min(int(retry_after), 60)
-                time.sleep(wait)
-                continue
-            if resp.status_code == 401:
-                raise ValueError(f"HF_API_TOKEN inválido: {last_err}")
-            break
-    raise ValueError(f"Hugging Face (FLUX.1-schnell): {last_err}")
+    detalhe = " | ".join(erros[-3:]) if erros else "falha desconhecida"
+    raise ValueError(f"Hugging Face FLUX.1-schnell: {detalhe}")
 
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
