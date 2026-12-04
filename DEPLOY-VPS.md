@@ -45,13 +45,13 @@ Detalhes das branches: [docs/BRANCHES.md](docs/BRANCHES.md).
 
 ### Croqui (branch `pessoal`)
 
-Usa a **mesma `LLM_API_KEY`** do Gemini. Opcional:
+Token em [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens) — fine-grained com **Make calls to Inference Providers** (só "Read" não basta):
 
 ```bash
-GEMINI_IMAGE_MODEL=gemini-2.5-flash-image
+HF_API_TOKEN=hf_...
 ```
 
-Modelo padrão: `gemini-2.5-flash-image`. Se der cota (429), veja limites no AI Studio. Pollinations só entra se você definir `POLLINATIONS_API_KEY` (opcional).
+Reinicie com `./deploy.sh` após salvar o `.env`.
 
 ## Um bot só
 
