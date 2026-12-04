@@ -1,6 +1,8 @@
 # Deploy na VPS (Hostinger)
 
-Como o SSH do seu provedor de internet é bloqueado, use o **terminal web** do painel Hostinger (hPanel → VPS → Terminal / SSH no navegador).
+Como o SSH do seu provedor de internet pode ser bloqueado (ex. Starlink), use o **terminal web** do painel Hostinger (hPanel → VPS → Terminal / SSH no navegador).
+
+**Acesso por chave para o Cursor/automação:** [docs/SSH-CHAVE-AGENTE.md](docs/SSH-CHAVE-AGENTE.md) (recomendado pela Hostinger; não use senha no chat).
 
 ## Primeira instalação
 
