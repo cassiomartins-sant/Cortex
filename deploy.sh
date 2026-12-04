@@ -122,6 +122,25 @@ main() {
       SVC_USER="${SVC_USER:-$(whoami)}"
       install_systemd
       ;;
+    --install-webhook)
+      install_deps
+      UNIT_SRC="${APP_DIR}/infra/systemd/cortex-deploy-webhook.service"
+      UNIT_DST="/etc/systemd/system/cortex-deploy-webhook.service"
+      if [[ $(id -u) -ne 0 ]]; then
+        log "Rode: sudo ./deploy.sh --install-webhook"
+        exit 1
+      fi
+      if [[ ! -f "$UNIT_SRC" ]]; then
+        log "Arquivo ausente: $UNIT_SRC"
+        exit 1
+      fi
+      sed "s|/root/Cortex|${APP_DIR}|g" "$UNIT_SRC" >"$UNIT_DST"
+      sed -i "s|^User=.*|User=${SVC_USER:-root}|" "$UNIT_DST"
+      systemctl daemon-reload
+      systemctl enable cortex-deploy-webhook
+      systemctl restart cortex-deploy-webhook
+      log "Webhook em http://127.0.0.1:18787 — configure Cloudflare Tunnel (docs/CLOUDFLARE-DEPLOY.md)"
+      ;;
     --help|-h)
       sed -n '2,8p' "$0"
       exit 0
